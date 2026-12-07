@@ -49,3 +49,19 @@ STOCK = {
     "CAP-005": 23,
     "SOCK-006": 60,
 }
+
+# Shipment tracking, keyed by order id. Order 1003 has no tracking record.
+TRACKING = {
+    "1001": {
+        "carrier": "Northline",
+        "tracking_number": "NL-39001",
+        "last_scan": "2026-11-14 Delivered, front door",
+        "estimated_delivery": None,
+    },
+    "1002": {
+        "carrier": "Northline",
+        "tracking_number": "NL-48213",
+        "last_scan": "2026-12-03 Depot, Leeds",
+        "estimated_delivery": "2026-12-09",
+    },
+}

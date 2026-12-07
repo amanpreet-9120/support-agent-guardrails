@@ -4,7 +4,7 @@ Every tool returns a dict. On failure the dict has "error" and "message" keys
 instead of raising, so the agent can read the problem and respond to it.
 """
 
-from data import ORDERS, STOCK
+from data import ORDERS, STOCK, TRACKING
 
 FREE_SHIPPING_THRESHOLD = 75.00
 FLAT_SHIPPING = 6.50
@@ -38,37 +38,62 @@ def shipping_cost(order_id: str) -> dict:
     return {"order_id": order_id, "shipping": shipping}
 
 
+def track_shipment(order_id: str) -> dict:
+    if order_id not in ORDERS:
+        return _order_not_found(order_id)
+    record = TRACKING.get(order_id)
+    if record is None:
+        return {"error": "no_tracking", "message": f"No tracking information for order {order_id}."}
+    return {"order_id": order_id, **record}
+
+
 TOOLS = [
     {
-        "name": "get_order",
+        "name": "order_lookup",
         "description": (
-            "Looks up one order by its id and returns its customer, status, dates, items and total. "
-            "Needs an order_id; it does not report stock levels or shipping cost, and it cannot change the order."
+            "Returns the sales record of one order: customer name and email, the items bought (sku, name, qty, "
+            "unit price), the order total, the order status (processing, shipped or delivered) and the dates it "
+            "was placed and delivered. Needs an order_id, e.g. \"1001\". Use it for who bought what and how much. "
+            "It does NOT have the carrier, tracking number, parcel scans or estimated delivery date: "
+            "use order_status for those."
         ),
         "args": {"order_id": "str"},
     },
     {
         "name": "check_stock",
         "description": (
-            "Returns how many units of a product are in stock. "
-            "Needs a sku (e.g. MUG-001), not a product name or order id; it does not reserve or change stock."
+            "Returns how many units of one product are in stock. Needs a sku, e.g. \"LAMP-003\", "
+            "not a product name or an order id. Use it to check whether a product is available. "
+            "It says nothing about orders: use order_lookup for an order's items."
         ),
         "args": {"sku": "str"},
     },
     {
         "name": "shipping_cost",
         "description": (
-            "Returns the shipping charge for an order: free if the order total is $75 or more, otherwise $6.50. "
-            "Needs an order_id; it does not give delivery status or dates (use get_order for those)."
+            "Returns the shipping fee for one order, worked out from its total: free if the total is $75 or more, "
+            "otherwise $6.50. Needs an order_id, e.g. \"1001\". Use it when asked what shipping an order "
+            "costs. It does NOT give delivery times or tracking: use order_status for those."
+        ),
+        "args": {"order_id": "str"},
+    },
+    {
+        "name": "order_status",
+        "description": (
+            "Returns the delivery record of one order: carrier, tracking number, last parcel scan and estimated "
+            "delivery date. Needs an order_id, e.g. \"1002\". Use it for where a parcel is, who is delivering it "
+            "and when it will arrive. It does NOT have items, prices or customer details: use order_lookup for "
+            "those. Returns the error no_tracking when the order has no tracking yet."
         ),
         "args": {"order_id": "str"},
     },
 ]
 
 _FUNCTIONS = {
-    "get_order": get_order,
+    "order_lookup": get_order,
     "check_stock": check_stock,
     "shipping_cost": shipping_cost,
+    "order_status": track_shipment,
 }
 
 
