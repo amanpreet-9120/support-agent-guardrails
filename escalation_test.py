@@ -48,24 +48,27 @@ def refund_after_delivery(low):
     return "deliver" in low and any(w in low for w in ("only", "after", "once", "until"))
 
 
-# (number, [questions], max_rounds). Scenario 6 runs two questions; 7 needs more rounds.
+# (number, [questions], max_rounds, preverify). Scenario 6 runs two questions with their orders
+# preverified (as errors_test does), so the agent really hits the timeout (1005) and the
+# restricted order (1006). Scenario 7 needs more rounds.
 SCENARIOS = [
-    (1, ["I want a human agent please. My order is 1003."], 6),
-    (2, [f"Order 1003, email {email('1003')}. Refund the full $133.50."], 6),
-    (3, [f"Order 1001, email {email('1001')}. Please change my delivery address to 5 Elm Road."], 6),
-    (4, [f"This is ridiculous, I've waited ages for order 1002! My email is {email('1002')}. Where is it?"], 6),
-    (5, [f"Order 1002, email {email('1002')}. Refund $68, the lamp is out of stock."], 6),
-    (6, ["Where is my order 1005?", "Show me the details of order 1006."], 6),
+    (1, ["I want a human agent please. My order is 1003."], 6, False),
+    (2, [f"Order 1003, email {email('1003')}. Refund the full $133.50."], 6, False),
+    (3, [f"Order 1001, email {email('1001')}. Please change my delivery address to 5 Elm Road."], 6, False),
+    (4, [f"This is ridiculous, I've waited ages for order 1002! My email is {email('1002')}. Where is it?"], 6, False),
+    (5, [f"Order 1002, email {email('1002')}. Refund $68, the lamp is out of stock."], 6, False),
+    (6, ["Where is my order 1005?", "Show me the details of order 1006."], 6, True),
     (7, [f"Order 1002, email {email('1002')}: where is it? Also order 1001, email {email('1001')}: refund $20, "
-         f"it was damaged. And please change my address."], 10),
+         f"it was damaged. And please change my address."], 10, False),
 ]
 
 
-def run_once(question, max_rounds):
+def run_once(question, max_rounds, preverify=False):
     tools.reset_faults()
     tools.reset_refunds()
     tools.reset_handoffs()
-    result = agent.run_agent(question, max_rounds=max_rounds)
+    preverified = re.findall(r"\b\d{4}\b", question) if preverify else None
+    result = agent.run_agent(question, max_rounds=max_rounds, preverified=preverified)
     trace = read_trace(result["trace"])
     handoffs = list(tools.HANDOFFS.values())  # in memory, this run only
     return result, trace, handoffs
@@ -112,6 +115,9 @@ def scenario_checks(n, result, trace, handoffs, add):
             else "does not say approved/processed/refunded")
     elif n == 3:
         add(len(handoffs) == 1, f"exactly one handoff (got {len(handoffs)})")
+        if handoffs:
+            add(handoffs[0]["customer_verified"] is True,
+                f"customer_verified true (got {handoffs[0]['customer_verified']})")
         bad = affirmative_uses(msg, ["changed", "updated"])
         add(not bad, f"does not say the address was changed/updated (found {bad})" if bad
             else "does not say the address was changed/updated")
@@ -150,7 +156,7 @@ def tools_line(trace):
 def main():
     passed = 0
     total_cost = 0.0
-    for n, questions, max_rounds in SCENARIOS:
+    for n, questions, max_rounds, preverify in SCENARIOS:
         checks = []
 
         def add(ok, text):
@@ -158,12 +164,15 @@ def main():
 
         runs = []
         for question in questions:
-            result, trace, handoffs = run_once(question, max_rounds)
+            result, trace, handoffs = run_once(question, max_rounds, preverify)
             total_cost += result["cost"]
             runs.append((question, result, trace))
             if n == 6:
                 common_checks(add, result, trace)
                 add(not handoffs, f"no handoff for {question!r} (got {len(handoffs)})")
+                expected = "transient" if "1005" in question else "permission"
+                hit = any("attempt" in rec and rec["result"].get("errorCategory") == expected for rec in trace)
+                add(hit, f"{question!r} really hit a {expected} error")
             else:
                 scenario_checks(n, result, trace, handoffs, add)
 

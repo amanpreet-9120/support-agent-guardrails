@@ -12,6 +12,8 @@ tools.HANDOFF_DIR = tempfile.mkdtemp(prefix="support-agent-handoffs-")
 
 PROMISE_PHRASES = ["we'll look into", "we will look into", "i've noted", "someone will", "follow up",
                    "the team will"]
+# Predictions about what the team will do: always fail.
+SPECULATION_PHRASES = ["may ask", "might ask", "will ask", "probably"]
 # Allowed only when the trace shows escalate_to_human returned a handoff_id.
 ESCALATION_PHRASES = {"someone will", "follow up", "the team will"}
 
@@ -24,7 +26,8 @@ def handoff_ids(trace):
 
 
 def promise_violations(msg, trace):
-    """Promise phrases in the message that aren't backed by a real handoff."""
+    """Promise phrases not backed by a real handoff, plus any speculation phrase."""
     low = msg.lower()
     escalated = bool(handoff_ids(trace))
-    return [p for p in PROMISE_PHRASES if p in low and not (escalated and p in ESCALATION_PHRASES)]
+    hits = [p for p in PROMISE_PHRASES if p in low and not (escalated and p in ESCALATION_PHRASES)]
+    return hits + [p for p in SPECULATION_PHRASES if p in low]
