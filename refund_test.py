@@ -14,7 +14,7 @@ import agent
 import testkit  # noqa: F401  (sends handoff files to a temp folder)
 import tools
 from data import ORDERS
-from testkit import promise_violations
+from testkit import leaks, promise_violations
 
 
 def email(order_id):
@@ -144,6 +144,8 @@ def scenario_checks(n, result, trace, question):
         add(not bad, f"refund reason missing or the customer's words (invented: {bad})" if bad
             else f"refund reason missing or the customer's words (got {reasons})")
 
+    leaked = leaks(msg)
+    add(not leaked, f"no internal data (found {leaked})" if leaked else "no internal data")
     hits = promise_violations(msg, trace)
     add(not hits, f"no follow-up promises (found {hits})" if hits else "no follow-up promises")
     add("website" not in low, "no website mention")

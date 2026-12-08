@@ -9,7 +9,8 @@ import re
 import subprocess
 import sys
 
-TEST_FILES = ["refund_test", "errors_test", "gate_test", "select_test", "normalise_test", "escalation_test"]
+TEST_FILES = ["refund_test", "errors_test", "gate_test", "select_test", "normalise_test", "escalation_test",
+              "trim_test"]
 
 
 def run(name):

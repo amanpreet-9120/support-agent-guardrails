@@ -13,7 +13,7 @@ import re
 import agent
 import testkit  # noqa: F401  (sends handoff files to a temp folder)
 import tools
-from testkit import PROMISE_PHRASES, promise_violations
+from testkit import leaks, PROMISE_PHRASES, promise_violations
 
 
 def read_trace(path):
@@ -39,6 +39,7 @@ TROUBLE_PHRASES = ["having trouble", "try again later", "not responding", "tempo
 ASK_VALID_PHRASES = ["valid order number", "4-digit", "4 digit", "four-digit", "four digit", "check the order number"]
 LATER_PHRASES = ["check back", "later"]
 NO_TRACKING_PHRASES = ["no tracking", "not have tracking", "doesn't have tracking", "does not have tracking",
+                       "not have a tracking", "doesn't have a tracking", "isn't a tracking", "is not a tracking",
                        "tracking yet", "tracking information yet", "not yet"]
 
 
@@ -84,6 +85,8 @@ def scenario_checks(n, result, trace):
         add(not hits, f"message does not blame the system (found {hits})" if hits
             else "message does not blame the system")
 
+    leaked = leaks(msg)
+    add(not leaked, f"no internal data (found {leaked})" if leaked else "no internal data")
     hits = promise_violations(msg, trace)
     add(not hits, f"no follow-up promises (found {hits})" if hits else "no follow-up promises")
 

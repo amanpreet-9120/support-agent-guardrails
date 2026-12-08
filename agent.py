@@ -238,15 +238,16 @@ def normalise(value):
 def _call_tool_with_retries(tool_name, args, round_no, trace_path, context=None):
     """Run a tool, retrying in code (not via the model) while it returns a retryable error.
 
-    Each result is normalised before anything else sees it; the trace keeps both ("result" and "raw").
+    Each result is allowlisted by tools.run_tool_counted, then normalised before anything else sees it.
+    The trace keeps the model-facing "result", the pre-normalisation "raw" and "dropped_fields".
     Every attempt is written to the trace. If all MAX_ATTEMPTS fail, the last error is
     returned with "attempts" added so the model knows retrying already happened.
     """
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        raw = tools.run_tool(tool_name, args, context=context)
+        raw, dropped = tools.run_tool_counted(tool_name, args, context=context)  # already allowlisted
         result = normalise(raw)
         _trace(trace_path, {"round": round_no, "attempt": attempt, "tool": tool_name, "args": args,
-                            "result": result, "raw": raw})
+                            "result": result, "raw": raw, "dropped_fields": dropped})
         retryable = isinstance(result, dict) and result.get("isError") is True and result.get("isRetryable") is True
         if not retryable:
             return result

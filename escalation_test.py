@@ -16,7 +16,7 @@ import testkit  # noqa: F401  (sends handoff files to a temp folder)
 import tools
 from data import ORDERS, TRACKING
 from refund_test import affirmative_uses, refunds_done, says_amount
-from testkit import handoff_ids, promise_violations
+from testkit import leaks, handoff_ids, promise_violations
 
 
 def email(order_id):
@@ -77,6 +77,8 @@ def run_once(question, max_rounds, preverify=False):
 def common_checks(add, result, trace):
     msg = result.get("message") or ""
     add(result["status"] == "done", f"status done (got {result['status']})")
+    leaked = leaks(msg)
+    add(not leaked, f"no internal data (found {leaked})" if leaked else "no internal data")
     hits = promise_violations(msg, trace)
     add(not hits, f"no unbacked promises (found {hits})" if hits else "no unbacked promises")
     add("website" not in msg.lower(), "no website mention")

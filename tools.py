@@ -379,12 +379,48 @@ _FUNCTIONS = {
     "escalate_to_human": escalate_to_human,
 }
 
+# Fields each tool may return to the model. Everything else is dropped in code (run_tool), so
+# internal order fields never reach the model. The full raw order stays inside this module:
+# verification, refund rules and handoffs still read ORDERS directly.
+ENVELOPE_FIELDS = {"isError", "found", "message", "errorCategory", "isRetryable", "needsHuman"}
+RESULT_ALLOWLIST = {
+    "order_lookup": {"order_id", "customer_name", "status", "placed_on", "delivered_on", "items", "total"},
+    # Tracking fields; when there is no tracking record, the order's status and delivered date instead.
+    "order_status": {"order_id", "carrier", "tracking_number", "last_scan", "estimated_delivery",
+                     "order_status", "delivered_on"},
+    "check_stock": {"sku", "in_stock"},
+    "shipping_cost": {"order_id", "shipping"},
+    "verify_customer": {"order_id", "verified"},
+    "issue_refund": {"refunded", "refund_id", "order_id", "amount", "reason", "total_refunded"},
+    "escalate_to_human": {"escalated", "handoff_id"},
+}
+
+
+def _trim(name, result):
+    """Returns (model-facing result, number of fields dropped)."""
+    if not isinstance(result, dict):
+        return result, 0
+    allowed = ENVELOPE_FIELDS | RESULT_ALLOWLIST.get(name, set())
+    kept = {k: v for k, v in result.items() if k in allowed}
+    return kept, len(result) - len(kept)
+
+
 # Tools that also receive the conversation context from the agent (never from the model).
 _CONTEXT_TOOLS = {"escalate_to_human"}
 
 
 def run_tool(name, args, context=None):
-    """Call the named tool with a dict of args. Never raises.
+    """Call the named tool and return only its model-facing (allowlisted) fields. Never raises."""
+    return run_tool_counted(name, args, context)[0]
+
+
+def run_tool_counted(name, args, context=None):
+    """Like run_tool, but returns (model-facing result, number of fields dropped by the allowlist)."""
+    return _trim(name, _run_tool_raw(name, args, context))
+
+
+def _run_tool_raw(name, args, context=None):
+    """Call the named tool with a dict of args, untrimmed. Never raises. Stays inside this module.
 
     context is passed only to tools in _CONTEXT_TOOLS, and only from code: an arg named
     "context" from the model is rejected.
