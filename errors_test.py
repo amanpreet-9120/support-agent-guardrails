@@ -8,6 +8,7 @@ Usage:
 """
 
 import json
+import re
 
 import agent
 import tools
@@ -105,7 +106,8 @@ def main():
     total_cost = 0.0
     for n, question in enumerate(SCENARIOS, start=1):
         tools.reset_faults()
-        result = agent.run_agent(question)
+        # Preverify every order id in the question so the verification gate doesn't change these tests.
+        result = agent.run_agent(question, preverified=re.findall(r"\b\d{4}\b", question))
         total_cost += result["cost"]
         trace = read_trace(result["trace"])
         checks = scenario_checks(n, result, trace)

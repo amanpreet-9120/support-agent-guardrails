@@ -125,6 +125,25 @@ def track_shipment(order_id: str) -> dict:
     return _found({"order_id": order_id, **record})
 
 
+def _normalise_email(email):
+    return "".join(email.split()).lower()
+
+
+def verify_customer(order_id: str, email: str) -> dict:
+    """Checks the email the customer gave against the order. Never returns the stored email."""
+    problem = _check_order_id(order_id)
+    if problem:
+        return problem
+    if not isinstance(email, str) or not email.strip():
+        return _error("validation", "An email address is needed to verify the order.")
+    order = ORDERS.get(order_id)
+    if order is None:
+        return _not_found(f"There is no order with number {order_id}.")
+    if _normalise_email(email) != _normalise_email(order["customer_email"]):
+        return _error("permission", "That email doesn't match our records for this order.")
+    return _found({"order_id": order_id, "verified": True})
+
+
 TOOLS = [
     {
         "name": "order_lookup",
@@ -165,6 +184,18 @@ TOOLS = [
         ),
         "args": {"order_id": "str"},
     },
+    {
+        "name": "verify_customer",
+        "description": (
+            "Checks that the person asking owns an order, by comparing the email they give with the email on "
+            "the order. Needs an order_id, e.g. \"1002\", and the email the customer gave, e.g. "
+            "\"name@example.com\". Returns verified true when they match. It must succeed for an order before "
+            "order_lookup, order_status or shipping_cost will work for that order. If the email doesn't match it "
+            "returns a permission error and never reveals the email on file. If found is false, there is no order "
+            "with that id."
+        ),
+        "args": {"order_id": "str", "email": "str"},
+    },
 ]
 
 _FUNCTIONS = {
@@ -172,6 +203,7 @@ _FUNCTIONS = {
     "check_stock": check_stock,
     "shipping_cost": shipping_cost,
     "order_status": track_shipment,
+    "verify_customer": verify_customer,
 }
 
 

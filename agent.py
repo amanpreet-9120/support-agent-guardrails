@@ -25,6 +25,7 @@ SCHEMA = json.dumps({
             "properties": {
                 "order_id": {"type": "string"},
                 "sku": {"type": "string"},
+                "email": {"type": "string"},
             },
             "additionalProperties": False,
         },
@@ -54,6 +55,7 @@ How to reply:
 - When you can answer the customer, reply with action "final" and put the message for the customer in "message".
 
 Rules:
+- Verify the customer by email with verify_customer before looking up an order.
 - Never invent order details, stock levels or prices. Always get them from a tool.
 - Tool results have "isError". When it is true, "errorCategory" says what kind of error it is; never guess past an error:
   - validation: the order number was not valid. Ask the customer for a valid order number (4 digits, e.g. 1001).
@@ -69,6 +71,13 @@ Rules:
 
 TRACE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "traces")
 MAX_ATTEMPTS = 3  # a transient tool error is tried up to this many times in all
+
+# Tools that need verify_customer to have succeeded for the same order id first.
+GATED_TOOLS = {"order_lookup", "order_status", "shipping_cost"}
+NOT_VERIFIED_MESSAGE = (
+    "This customer has not been verified for this order. "
+    "Ask them for the email address on the order and verify it first."
+)
 
 
 def ask_model(transcript: str):
@@ -99,13 +108,15 @@ def ask_model(transcript: str):
     return output, data.get("total_cost_usd", 0.0) or 0.0
 
 
-def _build_transcript(question, steps):
+def _build_transcript(question, steps, verified=()):
     parts = [f"Customer question:\n{question}"]
     for i, step in enumerate(steps, start=1):
         parts.append(
             f"Tool call {i}: {step['tool']}({json.dumps(step['args'])})\n"
             f"Tool result {i}: {json.dumps(step['result'])}"
         )
+    if verified:
+        parts.append("Customer already verified for orders: " + ", ".join(sorted(verified)))
     parts.append("Decide your next action.")
     return "\n\n".join(parts)
 
@@ -130,15 +141,32 @@ def _call_tool_with_retries(tool_name, args, round_no, trace_path):
     return {**result, "attempts": MAX_ATTEMPTS}
 
 
-def run_agent(question: str, max_rounds: int = 6) -> dict:
+def _gate(tool_name, args, verified):
+    """Returns a permission error if this call needs verification that hasn't happened, else None.
+
+    A malformed order id is let through: the tool rejects it as a validation error and reveals nothing.
+    """
+    if tool_name not in GATED_TOOLS:
+        return None
+    order_id = args.get("order_id")
+    if tools._check_order_id(order_id) is not None:
+        return None
+    if order_id in verified:
+        return None
+    return tools._error("permission", NOT_VERIFIED_MESSAGE)
+
+
+def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
+    """Run the agent. preverified: order ids treated as already verified (for tests)."""
     os.makedirs(TRACE_DIR, exist_ok=True)
     trace_path = os.path.join(TRACE_DIR, datetime.now().strftime("%Y%m%d-%H%M%S") + ".jsonl")
 
     steps = []  # every earlier tool call + result
     total_cost = 0.0
+    verified = set(preverified or [])  # order ids verify_customer has succeeded for
 
     for n in range(1, max_rounds + 1):
-        transcript = _build_transcript(question, steps)
+        transcript = _build_transcript(question, steps, verified)
         output, cost = ask_model(transcript)
         total_cost += cost
 
@@ -166,7 +194,15 @@ def run_agent(question: str, max_rounds: int = 6) -> dict:
         # action == "tool_call" (the schema allows only these two values)
         tool_name = output.get("tool")
         args = output.get("args") or {}
-        result = _call_tool_with_retries(tool_name, args, n, trace_path)
+        blocked = _gate(tool_name, args, verified)
+        if blocked:
+            # The gate runs before the tool; the tool is not called.
+            result = blocked
+            _trace(trace_path, {"round": n, "gate": "blocked", "tool": tool_name, "args": args, "result": result})
+        else:
+            result = _call_tool_with_retries(tool_name, args, n, trace_path)
+            if tool_name == "verify_customer" and isinstance(result, dict) and result.get("verified") is True:
+                verified.add(args.get("order_id"))
         steps.append({"tool": tool_name, "args": args, "result": result})
 
     return {

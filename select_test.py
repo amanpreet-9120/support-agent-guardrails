@@ -8,6 +8,8 @@ Usage:
     python3 select_test.py
 """
 
+import re
+
 import agent
 
 RUNS_PER_QUESTION = 2
@@ -39,7 +41,8 @@ def run_set(label, cases):
     total_cost = 0.0
     for question, expected in cases:
         for run in range(1, RUNS_PER_QUESTION + 1):
-            transcript = agent._build_transcript(question, [])
+            # Preverify the question's order ids, as run_agent(preverified=...) would.
+            transcript = agent._build_transcript(question, [], re.findall(r"\b\d{4}\b", question))
             output, cost = agent.ask_model(transcript)
             total_cost += cost
             if output.get("action") == "tool_call":
