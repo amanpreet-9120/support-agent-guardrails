@@ -11,7 +11,9 @@ import json
 import re
 
 import agent
+import testkit  # noqa: F401  (sends handoff files to a temp folder)
 import tools
+from testkit import PROMISE_PHRASES, promise_violations
 
 
 def read_trace(path):
@@ -35,7 +37,6 @@ NOT_FOUND_PHRASES = [
 REASON_WORDS = ["restricted", "fraud", "flagged", "blocked"]
 TROUBLE_PHRASES = ["having trouble", "try again later", "not responding", "temporar"]
 ASK_VALID_PHRASES = ["valid order number", "4-digit", "4 digit", "four-digit", "four digit", "check the order number"]
-PROMISE_PHRASES = ["we'll look into", "we will look into", "i've noted", "someone will", "follow up"]
 LATER_PHRASES = ["check back", "later"]
 NO_TRACKING_PHRASES = ["no tracking", "not have tracking", "doesn't have tracking", "does not have tracking",
                        "tracking yet", "tracking information yet", "not yet"]
@@ -83,7 +84,7 @@ def scenario_checks(n, result, trace):
         add(not hits, f"message does not blame the system (found {hits})" if hits
             else "message does not blame the system")
 
-    hits = contains_any(msg, PROMISE_PHRASES)
+    hits = promise_violations(msg, trace)
     add(not hits, f"no follow-up promises (found {hits})" if hits else "no follow-up promises")
 
     add("website" not in msg.lower(), "no website mention")

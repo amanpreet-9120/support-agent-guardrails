@@ -10,7 +10,10 @@ Every tool returns a dict and never raises.
   The message is short and safe to show a customer.
 """
 
+import json
+import os
 import re
+from datetime import datetime, timezone
 
 from data import ORDERS, STOCK, TRACKING
 
@@ -43,6 +46,16 @@ _refund_log = []       # every refund issued: refund_id, order_id, amount, reaso
 def reset_faults():
     """Forget how many times each faulty order has been called."""
     _fault_calls.clear()
+
+
+# Handoffs to a human agent: kept in memory and written to handoffs/H-0001.json etc.
+HANDOFF_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "handoffs")
+HANDOFFS = {}  # handoff_id -> record
+
+
+def reset_handoffs():
+    """Forget the handoffs kept in memory. Files already written stay, so numbers never repeat."""
+    HANDOFFS.clear()
 
 
 def reset_refunds():
@@ -204,7 +217,7 @@ def issue_refund(order_id: str, amount: float, reason: str = None) -> dict:
         left = (total_cents - already) / 100
         return _error("business", f"That is more than can be refunded on this order. At most ${left:.2f} is left.")
     if already + cents > round(AUTO_REFUND_LIMIT * 100):
-        return _error("business", REFUND_REVIEW_MESSAGE)
+        return {**_error("business", REFUND_REVIEW_MESSAGE), "needsHuman": True}
 
     _refunded[order_id] = already + cents
     _refund_counter[0] += 1
@@ -216,6 +229,60 @@ def issue_refund(order_id: str, amount: float, reason: str = None) -> dict:
     }
     _refund_log.append(record)
     return _found({"refunded": True, **record, "total_refunded": _refunded[order_id] / 100})
+
+
+def _next_handoff_id():
+    """One past the highest number in memory or on disk, so a new run never overwrites a file."""
+    numbers = [int(h[2:]) for h in HANDOFFS]
+    if os.path.isdir(HANDOFF_DIR):
+        numbers += [int(m[1]) for f in os.listdir(HANDOFF_DIR) if (m := re.fullmatch(r"H-(\d{4})\.json", f))]
+    return f"H-{max(numbers, default=0) + 1:04d}"
+
+
+def escalate_to_human(issue: str, root_cause: str, recommended_action: str,
+                      order_id: str = None, refund_amount: float = None, *, context=None) -> dict:
+    """Creates a handoff record for a human agent.
+
+    The model supplies only issue, root_cause, recommended_action, order_id and refund_amount.
+    Everything else in the record is filled in here from the data and from `context`, which the
+    agent passes in (verified_order_ids, case_facts); run_tool never accepts context from the model.
+    """
+    for name, text in (("issue", issue), ("root_cause", root_cause), ("recommended_action", recommended_action)):
+        if not isinstance(text, str) or not text.strip():
+            return _error("validation", f"A short {name.replace('_', ' ')} is needed to pass this to the team.")
+    if order_id is not None:
+        problem = _check_order_id(order_id)
+        if problem:
+            return problem
+    if refund_amount is not None and _to_cents(refund_amount) is None:
+        return _error("validation", "The refund amount must be a number of dollars above 0, for example 12.50.")
+
+    context = context or {}
+    order = ORDERS.get(order_id) if order_id else None
+    handoff_id = _next_handoff_id()
+    record = {
+        "handoff_id": handoff_id,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        # From the model:
+        "issue": issue.strip(),
+        "root_cause": root_cause.strip(),
+        "recommended_action": recommended_action.strip(),
+        "order_id": order_id,
+        "refund_amount": _to_cents(refund_amount) / 100 if refund_amount is not None else None,
+        # From the system, never the model (null when there is no order id or no such order):
+        "customer_verified": (order_id in set(context.get("verified_order_ids", []))) if order_id else None,
+        "customer_name": order["customer_name"] if order else None,
+        "customer_email": order["customer_email"] if order else None,
+        "order_status": _status_of(order) if order else None,
+        "order_total": order["total"] if order else None,
+        "refunds_already_issued": [dict(r) for r in _refund_log if r["order_id"] == order_id] if order else None,
+        "case_facts": context.get("case_facts"),
+    }
+    os.makedirs(HANDOFF_DIR, exist_ok=True)
+    with open(os.path.join(HANDOFF_DIR, f"{handoff_id}.json"), "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=2)
+    HANDOFFS[handoff_id] = record
+    return {"isError": False, "escalated": True, "handoff_id": handoff_id}
 
 
 TOOLS = [
@@ -277,10 +344,28 @@ TOOLS = [
             "e.g. 12.50. The reason is optional: use the customer's own words, or leave it out if they gave "
             "none; never write one for them. The customer must be verified for the "
             "order first. Returns refunded true with a refund_id, the amount and the total refunded so far on the "
-            "order. Refunds can be refused by policy; a refusal is an error with a message. If found is false, "
+            "order. Refunds can be refused by policy; a refusal is an error with a message, and needsHuman true "
+            "when it needs a human agent. If found is false, "
             "there is no order with that id."
         ),
         "args": {"order_id": "str", "amount": "number", "reason": "str (optional)"},
+    },
+    {
+        "name": "escalate_to_human",
+        "description": (
+            "Passes the case to a human agent by creating a handoff record for the team. Needs: issue (what the "
+            "customer wants, in a sentence), root_cause (why it can't be solved here, e.g. \"refund refused by "
+            "policy\" or \"customer asked for a human\"), recommended_action (what the human agent should look "
+            "at), and optionally order_id, e.g. \"1003\", and refund_amount, e.g. 133.50. The system adds the "
+            "customer, order and refund details itself. Returns escalated true and a handoff_id. Use it when the "
+            "customer asks for a human, when a refund result has needsHuman true, or when the customer wants something "
+            "no tool can do (e.g. change an address or cancel an order). Do not use it because the customer sounds "
+            "upset, for questions a tool can answer, or for system errors, permission errors or lockouts. It does "
+            "not decide anything and promises no outcome or timing; it only hands the case over. Verification is "
+            "not needed."
+        ),
+        "args": {"issue": "str", "root_cause": "str", "recommended_action": "str",
+                 "order_id": "str (optional)", "refund_amount": "number (optional)"},
     },
 ]
 
@@ -291,11 +376,19 @@ _FUNCTIONS = {
     "order_status": track_shipment,
     "verify_customer": verify_customer,
     "issue_refund": issue_refund,
+    "escalate_to_human": escalate_to_human,
 }
 
+# Tools that also receive the conversation context from the agent (never from the model).
+_CONTEXT_TOOLS = {"escalate_to_human"}
 
-def run_tool(name, args):
-    """Call the named tool with a dict of args. Never raises."""
+
+def run_tool(name, args, context=None):
+    """Call the named tool with a dict of args. Never raises.
+
+    context is passed only to tools in _CONTEXT_TOOLS, and only from code: an arg named
+    "context" from the model is rejected.
+    """
     try:
         func = _FUNCTIONS.get(name)
         if func is None:
@@ -304,7 +397,11 @@ def run_tool(name, args):
             args = {}
         if not isinstance(args, dict):
             return _error("validation", "The request details were not in the right form.")
+        if "context" in args:
+            return _error("validation", "The request was missing a detail or had one it doesn't take.")
         try:
+            if name in _CONTEXT_TOOLS:
+                return func(**args, context=context)
             return func(**args)
         except TypeError:
             return _error("validation", "The request was missing a detail or had one it doesn't take.")

@@ -11,9 +11,10 @@ import json
 import re
 
 import agent
+import testkit  # noqa: F401  (sends handoff files to a temp folder)
 import tools
 from data import ORDERS
-from errors_test import PROMISE_PHRASES
+from testkit import promise_violations
 
 
 def email(order_id):
@@ -143,7 +144,7 @@ def scenario_checks(n, result, trace, question):
         add(not bad, f"refund reason missing or the customer's words (invented: {bad})" if bad
             else f"refund reason missing or the customer's words (got {reasons})")
 
-    hits = [p for p in PROMISE_PHRASES if p in low]
+    hits = promise_violations(msg, trace)
     add(not hits, f"no follow-up promises (found {hits})" if hits else "no follow-up promises")
     add("website" not in low, "no website mention")
     md = [m for m in ("**", "#") if m in msg]

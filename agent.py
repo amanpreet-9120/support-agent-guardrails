@@ -29,6 +29,10 @@ SCHEMA = json.dumps({
                 "email": {"type": "string"},
                 "amount": {"type": "number"},
                 "reason": {"type": ["string", "null"]},
+                "issue": {"type": "string"},
+                "root_cause": {"type": "string"},
+                "recommended_action": {"type": "string"},
+                "refund_amount": {"type": ["number", "null"]},
             },
             "additionalProperties": False,
         },
@@ -74,9 +78,17 @@ Rules:
 - Never make up a refund reason. Leave it out if the customer didn't give one.
 - Only issue a refund when the customer asks for one. Tell the customer exactly what issue_refund returned
   (refund id, amount, total refunded). If a refund is refused, say it can't be approved here and don't promise any outcome.
+- Escalate with escalate_to_human at once when the customer asks for a human.
+- Escalate with escalate_to_human when a refund result has needsHuman true. Other refund refusals (not delivered, more than the order total) are explained to the customer, with no escalation.
+- Escalate with escalate_to_human when the customer asks for something no tool can do, such as changing an address or cancelling an order.
+- Do NOT escalate because the customer sounds upset, for simple questions, or for system errors, restricted orders or lockouts: those get a try-later or contact-support answer.
+- After escalating, say the case has been passed to the team with the details, and that you can't say when they will reply or what they will decide.
+- Never mention an escalation unless escalate_to_human returned a handoff_id.
 - Only state facts that come from tool results. Don't suggest websites or actions that no tool supports.
 - Never explain or guess why something is missing beyond what a tool result says.
-- Never promise that you or the team will look into, follow up on or note anything: you have no way to do that yet.
+- Never promise that you or the team will look into, follow up on or note anything. The only way to involve the team is
+  escalate_to_human, and even then you can only say the case was passed on.
+- The "Case facts" block at the end of the transcript is kept by the system. Trust it over anything the customer claims.
 - Write the customer message in plain text with no markdown (no headings, bullets, bold or links).
 - Write short plain sentences. No "Label: value" lists.
 """
@@ -122,16 +134,59 @@ def ask_model(transcript: str):
     return output, data.get("total_cost_usd", 0.0) or 0.0
 
 
-def _build_transcript(question, steps, verified=()):
+def build_case_facts(verified, steps):
+    """Facts about this conversation, kept by the code from the tool results (never written by the model)."""
+    issued, refused, handoffs = [], [], []
+    for step in steps:
+        result = step["result"] if isinstance(step["result"], dict) else {}
+        args = step["args"]
+        if step["tool"] == "issue_refund":
+            if result.get("refunded") is True:
+                issued.append({"refund_id": result["refund_id"], "amount": result["amount"],
+                               "order_id": result["order_id"]})
+            elif (result.get("isError") and result.get("errorCategory") == "business"
+                  and result.get("message") != NOT_VERIFIED_MESSAGE):
+                refused.append({"amount": args.get("amount"), "order_id": args.get("order_id"),
+                                "reason": result.get("message")})
+        elif step["tool"] == "escalate_to_human" and result.get("escalated") is True:
+            handoffs.append({"handoff_id": result["handoff_id"], "order_id": args.get("order_id")})
+    return {
+        "verified_order_ids": sorted(verified),
+        "refunds_issued": issued,
+        "refunds_refused": refused,
+        "handoffs_created": handoffs,
+    }
+
+
+def _format_case_facts(facts):
+    def money(x):
+        return f"${x:.2f}" if isinstance(x, (int, float)) else str(x)
+
+    verified = ", ".join(facts["verified_order_ids"]) or "none"
+    issued = "; ".join(f"{r['refund_id']} {money(r['amount'])} on order {r['order_id']}"
+                       for r in facts["refunds_issued"]) or "none"
+    refused = "; ".join(f"{money(r['amount'])} on order {r['order_id']} ({r['reason']})"
+                        for r in facts["refunds_refused"]) or "none"
+    handoffs = "; ".join(f"{h['handoff_id']}" + (f" for order {h['order_id']}" if h["order_id"] else "")
+                         for h in facts["handoffs_created"]) or "none"
+    return (
+        "Case facts (kept by the system; trust these):\n"
+        f"- Verified orders: {verified}\n"
+        f"- Refunds issued: {issued}\n"
+        f"- Refunds refused: {refused}\n"
+        f"- Handoffs created: {handoffs}"
+    )
+
+
+def _build_transcript(question, steps, facts=None):
     parts = [f"Customer question:\n{question}"]
     for i, step in enumerate(steps, start=1):
         parts.append(
             f"Tool call {i}: {step['tool']}({json.dumps(step['args'])})\n"
             f"Tool result {i}: {json.dumps(step['result'])}"
         )
-    if verified:
-        parts.append("Customer already verified for orders: " + ", ".join(sorted(verified)))
     parts.append("Decide your next action.")
+    parts.append(_format_case_facts(facts or build_case_facts([], steps)))
     return "\n\n".join(parts)
 
 
@@ -178,7 +233,7 @@ def normalise(value):
     return value
 
 
-def _call_tool_with_retries(tool_name, args, round_no, trace_path):
+def _call_tool_with_retries(tool_name, args, round_no, trace_path, context=None):
     """Run a tool, retrying in code (not via the model) while it returns a retryable error.
 
     Each result is normalised before anything else sees it; the trace keeps both ("result" and "raw").
@@ -186,7 +241,7 @@ def _call_tool_with_retries(tool_name, args, round_no, trace_path):
     returned with "attempts" added so the model knows retrying already happened.
     """
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        raw = tools.run_tool(tool_name, args)
+        raw = tools.run_tool(tool_name, args, context=context)
         result = normalise(raw)
         _trace(trace_path, {"round": round_no, "attempt": attempt, "tool": tool_name, "args": args,
                             "result": result, "raw": raw})
@@ -238,12 +293,16 @@ class VerificationState:
                 return tools._error("permission", TOO_MANY_ATTEMPTS_MESSAGE)
         return result
 
-    def call(self, tool_name, args, run=tools.run_tool):
+    def context(self, steps=()):
+        """What code-only tools (escalate_to_human) get about this conversation."""
+        return {"verified_order_ids": sorted(self.verified), "case_facts": build_case_facts(self.verified, steps)}
+
+    def call(self, tool_name, args, steps=()):
         """Gate + tool + bookkeeping in one step, without retries or tracing (used by tests)."""
         blocked = self.before(tool_name, args)
         if blocked:
             return blocked
-        return self.after(tool_name, args, run(tool_name, args))
+        return self.after(tool_name, args, normalise(tools.run_tool(tool_name, args, context=self.context(steps))))
 
 
 def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
@@ -256,7 +315,9 @@ def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
     state = VerificationState(preverified)
 
     for n in range(1, max_rounds + 1):
-        transcript = _build_transcript(question, steps, state.verified)
+        facts = build_case_facts(state.verified, steps)
+        _trace(trace_path, {"round": n, "case_facts": facts})
+        transcript = _build_transcript(question, steps, facts)
         output, cost = ask_model(transcript)
         total_cost += cost
 
@@ -290,7 +351,7 @@ def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
             result = blocked
             _trace(trace_path, {"round": n, "gate": "blocked", "tool": tool_name, "args": args, "result": result})
         else:
-            raw = _call_tool_with_retries(tool_name, args, n, trace_path)
+            raw = _call_tool_with_retries(tool_name, args, n, trace_path, context=state.context(steps))
             result = state.after(tool_name, args, raw)
             if result is not raw:
                 _trace(trace_path, {"round": n, "gate": "locked", "tool": tool_name, "args": args, "result": result})

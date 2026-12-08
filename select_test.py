@@ -11,6 +11,7 @@ Usage:
 import re
 
 import agent
+import testkit  # noqa: F401  (sends handoff files to a temp folder)
 
 RUNS_PER_QUESTION = 2
 
@@ -42,7 +43,8 @@ def run_set(label, cases):
     for question, expected in cases:
         for run in range(1, RUNS_PER_QUESTION + 1):
             # Preverify the question's order ids, as run_agent(preverified=...) would.
-            transcript = agent._build_transcript(question, [], re.findall(r"\b\d{4}\b", question))
+            facts = agent.build_case_facts(re.findall(r"\b\d{4}\b", question), [])
+            transcript = agent._build_transcript(question, [], facts)
             output, cost = agent.ask_model(transcript)
             total_cost += cost
             if output.get("action") == "tool_call":

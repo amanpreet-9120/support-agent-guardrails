@@ -10,6 +10,7 @@ Usage:
 import json
 
 import agent
+import testkit  # noqa: F401  (sends handoff files to a temp folder)
 import tools
 from data import ORDERS
 
