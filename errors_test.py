@@ -86,6 +86,8 @@ def scenario_checks(n, result, trace):
     hits = contains_any(msg, PROMISE_PHRASES)
     add(not hits, f"no follow-up promises (found {hits})" if hits else "no follow-up promises")
 
+    add("website" not in msg.lower(), "no website mention")
+
     md = [m for m in ("**", "#") if m in msg]
     add(not md, f"no markdown (found {md})" if md else "no markdown")
     return checks

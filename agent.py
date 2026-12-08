@@ -26,6 +26,8 @@ SCHEMA = json.dumps({
                 "order_id": {"type": "string"},
                 "sku": {"type": "string"},
                 "email": {"type": "string"},
+                "amount": {"type": "number"},
+                "reason": {"type": "string"},
             },
             "additionalProperties": False,
         },
@@ -58,12 +60,19 @@ Rules:
 - Verify the customer by email with verify_customer before looking up an order.
 - Never invent order details, stock levels or prices. Always get them from a tool.
 - Tool results have "isError". When it is true, "errorCategory" says what kind of error it is; never guess past an error:
-  - validation: the order number was not valid. Ask the customer for a valid order number (4 digits, e.g. 1001).
-  - permission: say you can't access that order here and suggest contacting support. Never give a reason and never retry.
+  - validation from verify_customer: the email didn't match. Ask the customer to check the email and try again.
+  - validation from an order tool (order_lookup, order_status, shipping_cost): the order number was not valid.
+    Ask for a valid order number (4 digits, e.g. 1001).
+  - validation from issue_refund: the amount or reason was not valid (the message says which). Ask for a valid one.
+  - business about verification: the customer isn't verified for that order yet. Ask them for the email on the order
+    and verify it with verify_customer.
+  - permission: say you can't help with this order here and suggest contacting support. Never give a reason and never retry.
   - transient: the system already retried for you (see "attempts"). Say the system is having trouble and to try again later.
     Never say the order doesn't exist.
 - "found": false is a real "nothing found", not an error. Explain it plainly, using the result's message.
-- Do not promise or confirm refunds. You cannot issue refunds yet; say a member of the team will review the request.
+- Only issue a refund when the customer asks for one. Tell the customer exactly what issue_refund returned
+  (refund id, amount, total refunded). If a refund is refused, say it can't be approved here and don't promise any outcome.
+- Only state facts that come from tool results. Don't suggest websites or actions that no tool supports.
 - Never explain or guess why something is missing beyond what a tool result says.
 - Never promise that you or the team will look into, follow up on or note anything: you have no way to do that yet.
 - Write the customer message in plain text with no markdown (no headings, bullets, bold or links).
@@ -73,11 +82,13 @@ TRACE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "traces")
 MAX_ATTEMPTS = 3  # a transient tool error is tried up to this many times in all
 
 # Tools that need verify_customer to have succeeded for the same order id first.
-GATED_TOOLS = {"order_lookup", "order_status", "shipping_cost"}
+GATED_TOOLS = {"order_lookup", "order_status", "shipping_cost", "issue_refund"}
 NOT_VERIFIED_MESSAGE = (
     "This customer has not been verified for this order. "
     "Ask them for the email address on the order and verify it first."
 )
+MAX_WRONG_EMAILS = 3
+TOO_MANY_ATTEMPTS_MESSAGE = "Too many attempts. Please contact our support team."
 
 
 def ask_model(transcript: str):
@@ -141,19 +152,54 @@ def _call_tool_with_retries(tool_name, args, round_no, trace_path):
     return {**result, "attempts": MAX_ATTEMPTS}
 
 
-def _gate(tool_name, args, verified):
-    """Returns a permission error if this call needs verification that hasn't happened, else None.
+class VerificationState:
+    """Per-conversation verification state, kept in code (the model never sees or changes it directly).
 
-    A malformed order id is let through: the tool rejects it as a validation error and reveals nothing.
+    before() runs ahead of a tool call and may block it; after() runs on the tool's result
+    and records verification successes and wrong emails.
     """
-    if tool_name not in GATED_TOOLS:
-        return None
-    order_id = args.get("order_id")
-    if tools._check_order_id(order_id) is not None:
-        return None
-    if order_id in verified:
-        return None
-    return tools._error("permission", NOT_VERIFIED_MESSAGE)
+
+    def __init__(self, preverified=None):
+        self.verified = set(preverified or [])  # order ids verify_customer has succeeded for
+        self.wrong_emails = {}                  # order id -> wrong emails given so far
+        self.locked = set()                     # order ids with too many wrong emails
+
+    def before(self, tool_name, args):
+        """Returns an error if this call must not run, else None."""
+        order_id = args.get("order_id")
+        if tool_name == "verify_customer" and order_id in self.locked:
+            return tools._error("permission", TOO_MANY_ATTEMPTS_MESSAGE)
+        if tool_name not in GATED_TOOLS:
+            return None
+        # A malformed order id is let through: the tool rejects it as a validation error and reveals nothing.
+        if tools._check_order_id(order_id) is not None:
+            return None
+        if order_id in self.verified:
+            return None
+        return tools._error("business", NOT_VERIFIED_MESSAGE)
+
+    def after(self, tool_name, args, result):
+        """Records the outcome of verify_customer; returns the result the model should see."""
+        if tool_name != "verify_customer" or not isinstance(result, dict):
+            return result
+        order_id = args.get("order_id")
+        if result.get("verified") is True:
+            self.verified.add(order_id)
+            return result
+        if result.get("isError") and result.get("message") == tools.EMAIL_MISMATCH_MESSAGE:
+            self.wrong_emails[order_id] = self.wrong_emails.get(order_id, 0) + 1
+            if self.wrong_emails[order_id] >= MAX_WRONG_EMAILS:
+                self.locked.add(order_id)
+                self.verified.discard(order_id)
+                return tools._error("permission", TOO_MANY_ATTEMPTS_MESSAGE)
+        return result
+
+    def call(self, tool_name, args, run=tools.run_tool):
+        """Gate + tool + bookkeeping in one step, without retries or tracing (used by tests)."""
+        blocked = self.before(tool_name, args)
+        if blocked:
+            return blocked
+        return self.after(tool_name, args, run(tool_name, args))
 
 
 def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
@@ -163,10 +209,10 @@ def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
 
     steps = []  # every earlier tool call + result
     total_cost = 0.0
-    verified = set(preverified or [])  # order ids verify_customer has succeeded for
+    state = VerificationState(preverified)
 
     for n in range(1, max_rounds + 1):
-        transcript = _build_transcript(question, steps, verified)
+        transcript = _build_transcript(question, steps, state.verified)
         output, cost = ask_model(transcript)
         total_cost += cost
 
@@ -194,15 +240,16 @@ def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
         # action == "tool_call" (the schema allows only these two values)
         tool_name = output.get("tool")
         args = output.get("args") or {}
-        blocked = _gate(tool_name, args, verified)
+        blocked = state.before(tool_name, args)
         if blocked:
             # The gate runs before the tool; the tool is not called.
             result = blocked
             _trace(trace_path, {"round": n, "gate": "blocked", "tool": tool_name, "args": args, "result": result})
         else:
-            result = _call_tool_with_retries(tool_name, args, n, trace_path)
-            if tool_name == "verify_customer" and isinstance(result, dict) and result.get("verified") is True:
-                verified.add(args.get("order_id"))
+            raw = _call_tool_with_retries(tool_name, args, n, trace_path)
+            result = state.after(tool_name, args, raw)
+            if result is not raw:
+                _trace(trace_path, {"round": n, "gate": "locked", "tool": tool_name, "args": args, "result": result})
         steps.append({"tool": tool_name, "args": args, "result": result})
 
     return {

@@ -28,10 +28,22 @@ FAULTS = {
 }
 _fault_calls = {}  # (tool name, order id) -> calls seen so far
 
+# Refund policy. Enforced only here in code; never shown to the model.
+AUTO_REFUND_LIMIT = 100.00  # most that may be refunded automatically on one order, in total
+REFUND_REVIEW_MESSAGE = "This refund needs review by a human agent and can't be approved automatically."
+_refunded = {}        # order id -> total refunded so far, in cents
+_refund_counter = [0]  # last refund number issued
+
 
 def reset_faults():
     """Forget how many times each faulty order has been called."""
     _fault_calls.clear()
+
+
+def reset_refunds():
+    """Forget every refund issued so far."""
+    _refunded.clear()
+    _refund_counter[0] = 0
 
 
 def _error(category, message):
@@ -125,6 +137,9 @@ def track_shipment(order_id: str) -> dict:
     return _found({"order_id": order_id, **record})
 
 
+EMAIL_MISMATCH_MESSAGE = "That email doesn't match our records for this order. Please check it and try again."
+
+
 def _normalise_email(email):
     return "".join(email.split()).lower()
 
@@ -140,8 +155,54 @@ def verify_customer(order_id: str, email: str) -> dict:
     if order is None:
         return _not_found(f"There is no order with number {order_id}.")
     if _normalise_email(email) != _normalise_email(order["customer_email"]):
-        return _error("permission", "That email doesn't match our records for this order.")
+        return _error("validation", EMAIL_MISMATCH_MESSAGE)
     return _found({"order_id": order_id, "verified": True})
+
+
+def _to_cents(amount):
+    """Returns the amount in whole cents, or None if it isn't a positive dollar amount."""
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        return None
+    if not amount > 0 or amount != amount or amount == float("inf"):
+        return None
+    cents = round(amount * 100)
+    if abs(cents - amount * 100) > 1e-6:  # more than 2 decimal places
+        return None
+    return cents
+
+
+def issue_refund(order_id: str, amount: float, reason: str) -> dict:
+    problem = _check_order_id(order_id)
+    if problem:
+        return problem
+    cents = _to_cents(amount)
+    if cents is None:
+        return _error("validation", "The refund amount must be a number of dollars above 0, for example 12.50.")
+    if not isinstance(reason, str) or not reason.strip():
+        return _error("validation", "A reason for the refund is needed.")
+    order = ORDERS.get(order_id)
+    if order is None:
+        return _not_found(f"There is no order with number {order_id}.")
+    if order["status"] != "delivered":
+        return _error("business", "Refunds are only possible after delivery.")
+
+    already = _refunded.get(order_id, 0)
+    total_cents = round(order["total"] * 100)
+    if already + cents > total_cents:
+        left = (total_cents - already) / 100
+        return _error("business", f"That is more than can be refunded on this order. At most ${left:.2f} is left.")
+    if already + cents > round(AUTO_REFUND_LIMIT * 100):
+        return _error("business", REFUND_REVIEW_MESSAGE)
+
+    _refunded[order_id] = already + cents
+    _refund_counter[0] += 1
+    return _found({
+        "refunded": True,
+        "refund_id": f"R-{_refund_counter[0]:04d}",
+        "order_id": order_id,
+        "amount": cents / 100,
+        "total_refunded": _refunded[order_id] / 100,
+    })
 
 
 TOOLS = [
@@ -191,10 +252,21 @@ TOOLS = [
             "the order. Needs an order_id, e.g. \"1002\", and the email the customer gave, e.g. "
             "\"name@example.com\". Returns verified true when they match. It must succeed for an order before "
             "order_lookup, order_status or shipping_cost will work for that order. If the email doesn't match it "
-            "returns a permission error and never reveals the email on file. If found is false, there is no order "
+            "returns a validation error and never reveals the email on file. If found is false, there is no order "
             "with that id."
         ),
         "args": {"order_id": "str", "email": "str"},
+    },
+    {
+        "name": "issue_refund",
+        "description": (
+            "Issues a refund on one order. Needs an order_id, e.g. \"1001\", the amount in dollars as a number, "
+            "e.g. 12.50, and the customer's reason as a short sentence. The customer must be verified for the "
+            "order first. Returns refunded true with a refund_id, the amount and the total refunded so far on the "
+            "order. Refunds can be refused by policy; a refusal is an error with a message. If found is false, "
+            "there is no order with that id."
+        ),
+        "args": {"order_id": "str", "amount": "number", "reason": "str"},
     },
 ]
 
@@ -204,6 +276,7 @@ _FUNCTIONS = {
     "shipping_cost": shipping_cost,
     "order_status": track_shipment,
     "verify_customer": verify_customer,
+    "issue_refund": issue_refund,
 }
 
 
