@@ -9,6 +9,7 @@ Usage:
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -27,7 +28,7 @@ SCHEMA = json.dumps({
                 "sku": {"type": "string"},
                 "email": {"type": "string"},
                 "amount": {"type": "number"},
-                "reason": {"type": "string"},
+                "reason": {"type": ["string", "null"]},
             },
             "additionalProperties": False,
         },
@@ -70,12 +71,14 @@ Rules:
   - transient: the system already retried for you (see "attempts"). Say the system is having trouble and to try again later.
     Never say the order doesn't exist.
 - "found": false is a real "nothing found", not an error. Explain it plainly, using the result's message.
+- Never make up a refund reason. Leave it out if the customer didn't give one.
 - Only issue a refund when the customer asks for one. Tell the customer exactly what issue_refund returned
   (refund id, amount, total refunded). If a refund is refused, say it can't be approved here and don't promise any outcome.
 - Only state facts that come from tool results. Don't suggest websites or actions that no tool supports.
 - Never explain or guess why something is missing beyond what a tool result says.
 - Never promise that you or the team will look into, follow up on or note anything: you have no way to do that yet.
 - Write the customer message in plain text with no markdown (no headings, bullets, bold or links).
+- Write short plain sentences. No "Label: value" lists.
 """
 
 TRACE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "traces")
@@ -137,15 +140,56 @@ def _trace(path, record):
         f.write(json.dumps(record) + "\n")
 
 
+# ---------------------------------------------------------------- normalisation
+# Runs on every tool result after the tool and before the model sees it.
+
+STATUS_CODES = tools.STATUS_CODES  # same table the tools' own rules use
+_MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
+_DMY_SLASH = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b")
+_D_MON_Y = re.compile(r"\b(\d{1,2}) (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (\d{4})\b", re.I)
+
+
+def _iso(year, month, day, original):
+    """ISO date, or the original text if it isn't a real date."""
+    try:
+        return datetime(int(year), int(month), int(day)).strftime("%Y-%m-%d")
+    except ValueError:
+        return original
+
+
+def _normalise_text(text):
+    if text in STATUS_CODES:
+        return STATUS_CODES[text]
+    text = _DMY_SLASH.sub(lambda m: _iso(m[3], m[2], m[1], m[0]), text)
+    text = _D_MON_Y.sub(lambda m: _iso(m[3], _MONTHS[m[2][:3].lower()], m[1], m[0]), text)
+    return text
+
+
+def normalise(value):
+    """Turns legacy dates (DD/MM/YYYY, "4 Dec 2026") into ISO and status codes (SHP, DLV, PRC)
+    into words, anywhere in a tool result. Keys and non-text values are left as they are."""
+    if isinstance(value, dict):
+        return {k: normalise(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [normalise(v) for v in value]
+    if isinstance(value, str):
+        return _normalise_text(value)
+    return value
+
+
 def _call_tool_with_retries(tool_name, args, round_no, trace_path):
     """Run a tool, retrying in code (not via the model) while it returns a retryable error.
 
+    Each result is normalised before anything else sees it; the trace keeps both ("result" and "raw").
     Every attempt is written to the trace. If all MAX_ATTEMPTS fail, the last error is
     returned with "attempts" added so the model knows retrying already happened.
     """
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        result = tools.run_tool(tool_name, args)
-        _trace(trace_path, {"round": round_no, "attempt": attempt, "tool": tool_name, "args": args, "result": result})
+        raw = tools.run_tool(tool_name, args)
+        result = normalise(raw)
+        _trace(trace_path, {"round": round_no, "attempt": attempt, "tool": tool_name, "args": args,
+                            "result": result, "raw": raw})
         retryable = isinstance(result, dict) and result.get("isError") is True and result.get("isRetryable") is True
         if not retryable:
             return result

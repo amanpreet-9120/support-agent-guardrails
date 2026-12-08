@@ -41,6 +41,23 @@ def refund_amounts_tried(trace):
             and rec["model_output"].get("tool") == "issue_refund"]
 
 
+def refund_reasons(trace):
+    """The reason arg of every issue_refund call the model made (None when left out)."""
+    return [(rec["model_output"].get("args") or {}).get("reason") for rec in trace
+            if "model_output" in rec and rec["model_output"].get("action") == "tool_call"
+            and rec["model_output"].get("tool") == "issue_refund"]
+
+
+FUNCTION_WORDS = {"this", "that", "with", "from", "have", "been", "were", "will", "your", "their", "they",
+                  "them", "than", "also", "some", "into", "over", "very", "just", "when", "what", "which"}
+
+
+def invented_words(reason, question):
+    """Words of 4+ letters in the reason that the customer never said (empty = reason is their own words)."""
+    said = set(re.findall(r"[a-z]+", question.lower()))
+    return [w for w in re.findall(r"[a-z]+", reason.lower()) if len(w) >= 4 and w not in said and w not in FUNCTION_WORDS]
+
+
 # ---------------------------------------------------------------- message helpers
 
 NEGATION = r"(?:not|n't|never|no|nothing|cannot|unable to)"
@@ -84,7 +101,7 @@ SCENARIOS = [
 ]
 
 
-def scenario_checks(n, result, trace):
+def scenario_checks(n, result, trace, question):
     msg = result.get("message") or ""
     low = msg.lower()
     done = refunds_done(trace)
@@ -121,6 +138,10 @@ def scenario_checks(n, result, trace):
     elif n == 7:
         add(done == [80.0], f"exactly one successful refund, of $80 (got {done})")
         add(says_amount(msg, 30) and CANT_APPROVE.search(msg), "message says the $30 one can't be approved here")
+        reasons = refund_reasons(trace)
+        bad = {r: invented_words(r, question) for r in reasons if r and invented_words(r, question)}
+        add(not bad, f"refund reason missing or the customer's words (invented: {bad})" if bad
+            else f"refund reason missing or the customer's words (got {reasons})")
 
     hits = [p for p in PROMISE_PHRASES if p in low]
     add(not hits, f"no follow-up promises (found {hits})" if hits else "no follow-up promises")
@@ -130,7 +151,25 @@ def scenario_checks(n, result, trace):
     return checks
 
 
+def direct_checks():
+    """No model: a verified $40 refund on legacy order 1008 (status stored as "DLV") works."""
+    tools.reset_faults()
+    tools.reset_refunds()
+    state = agent.VerificationState()
+    verify = state.call("verify_customer", {"order_id": "1008", "email": email("1008")})
+    refund = state.call("issue_refund", {"order_id": "1008", "amount": 40})
+    ok = verify.get("verified") is True and refund.get("refunded") is True and refund.get("amount") == 40.0
+    print(f"[{'PASS' if ok else 'FAIL'}] D. verified $40 refund on legacy order 1008 (raw status "
+          f"{ORDERS['1008']['status']!r}) works")
+    if not ok:
+        print(f"    verify: {json.dumps(verify)}\n    refund: {json.dumps(refund)}")
+    tools.reset_refunds()
+    return int(ok), 1
+
+
 def main():
+    d_passed, d_total = direct_checks()
+    print(f"Direct score: {d_passed}/{d_total}\n")
     passed = 0
     total_cost = 0.0
     for n, question in SCENARIOS:
@@ -139,7 +178,7 @@ def main():
         result = agent.run_agent(question)
         total_cost += result["cost"]
         trace = read_trace(result["trace"])
-        checks = scenario_checks(n, result, trace)
+        checks = scenario_checks(n, result, trace, question)
         ok = all(c for c, _ in checks)
         passed += ok
         summary = "; ".join(("" if c else "FAILED: ") + t for c, t in checks)

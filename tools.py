@@ -17,6 +17,10 @@ from data import ORDERS, STOCK, TRACKING
 FREE_SHIPPING_THRESHOLD = 75.00
 FLAT_SHIPPING = 6.50
 
+# Legacy status codes and their meaning. The single table used both by the tools' own rules
+# (via _status_of) and by the normalisation layer in agent.py.
+STATUS_CODES = {"SHP": "shipped", "DLV": "delivered", "PRC": "processing"}
+
 ERROR_CATEGORIES = ("transient", "validation", "permission", "business")
 
 # Simulated backend failures for order_lookup and order_status (keyed by order id).
@@ -33,6 +37,7 @@ AUTO_REFUND_LIMIT = 100.00  # most that may be refunded automatically on one ord
 REFUND_REVIEW_MESSAGE = "This refund needs review by a human agent and can't be approved automatically."
 _refunded = {}        # order id -> total refunded so far, in cents
 _refund_counter = [0]  # last refund number issued
+_refund_log = []       # every refund issued: refund_id, order_id, amount, reason
 
 
 def reset_faults():
@@ -44,6 +49,12 @@ def reset_refunds():
     """Forget every refund issued so far."""
     _refunded.clear()
     _refund_counter[0] = 0
+    _refund_log.clear()
+
+
+def _status_of(order):
+    """The order's status as a word, never a raw legacy code. Business rules must use this."""
+    return STATUS_CODES.get(order["status"], order["status"])
 
 
 def _error(category, message):
@@ -129,9 +140,9 @@ def track_shipment(order_id: str) -> dict:
         if order["delivered_on"]:
             detail = f"The order was delivered on {order['delivered_on']}."
         else:
-            detail = f"The order status is {order['status']}."
+            detail = f"The order status is {_status_of(order)}."
         result = _not_found(f"Order {order_id} has no tracking record. {detail}")
-        result["order_status"] = order["status"]
+        result["order_status"] = _status_of(order)
         result["delivered_on"] = order["delivered_on"]
         return result
     return _found({"order_id": order_id, **record})
@@ -171,19 +182,20 @@ def _to_cents(amount):
     return cents
 
 
-def issue_refund(order_id: str, amount: float, reason: str) -> dict:
+def issue_refund(order_id: str, amount: float, reason: str = None) -> dict:
     problem = _check_order_id(order_id)
     if problem:
         return problem
     cents = _to_cents(amount)
     if cents is None:
         return _error("validation", "The refund amount must be a number of dollars above 0, for example 12.50.")
-    if not isinstance(reason, str) or not reason.strip():
-        return _error("validation", "A reason for the refund is needed.")
+    if reason is not None and not isinstance(reason, str):
+        return _error("validation", "The refund reason must be text, or left out.")
+    reason = reason.strip() if reason and reason.strip() else "not given"
     order = ORDERS.get(order_id)
     if order is None:
         return _not_found(f"There is no order with number {order_id}.")
-    if order["status"] != "delivered":
+    if _status_of(order) != "delivered":
         return _error("business", "Refunds are only possible after delivery.")
 
     already = _refunded.get(order_id, 0)
@@ -196,13 +208,14 @@ def issue_refund(order_id: str, amount: float, reason: str) -> dict:
 
     _refunded[order_id] = already + cents
     _refund_counter[0] += 1
-    return _found({
-        "refunded": True,
+    record = {
         "refund_id": f"R-{_refund_counter[0]:04d}",
         "order_id": order_id,
         "amount": cents / 100,
-        "total_refunded": _refunded[order_id] / 100,
-    })
+        "reason": reason,
+    }
+    _refund_log.append(record)
+    return _found({"refunded": True, **record, "total_refunded": _refunded[order_id] / 100})
 
 
 TOOLS = [
@@ -261,12 +274,13 @@ TOOLS = [
         "name": "issue_refund",
         "description": (
             "Issues a refund on one order. Needs an order_id, e.g. \"1001\", the amount in dollars as a number, "
-            "e.g. 12.50, and the customer's reason as a short sentence. The customer must be verified for the "
+            "e.g. 12.50. The reason is optional: use the customer's own words, or leave it out if they gave "
+            "none; never write one for them. The customer must be verified for the "
             "order first. Returns refunded true with a refund_id, the amount and the total refunded so far on the "
             "order. Refunds can be refused by policy; a refusal is an error with a message. If found is false, "
             "there is no order with that id."
         ),
-        "args": {"order_id": "str", "amount": "number", "reason": "str"},
+        "args": {"order_id": "str", "amount": "number", "reason": "str (optional)"},
     },
 ]
 
