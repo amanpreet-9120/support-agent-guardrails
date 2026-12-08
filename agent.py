@@ -55,11 +55,20 @@ How to reply:
 
 Rules:
 - Never invent order details, stock levels or prices. Always get them from a tool.
-- If a tool returns an error, do not guess; tell the customer what you could not find or ask them to check the id.
+- Tool results have "isError". When it is true, "errorCategory" says what kind of error it is; never guess past an error:
+  - validation: the order number was not valid. Ask the customer for a valid order number (4 digits, e.g. 1001).
+  - permission: say you can't access that order here and suggest contacting support. Never give a reason and never retry.
+  - transient: the system already retried for you (see "attempts"). Say the system is having trouble and to try again later.
+    Never say the order doesn't exist.
+- "found": false is a real "nothing found", not an error. Explain it plainly, using the result's message.
 - Do not promise or confirm refunds. You cannot issue refunds yet; say a member of the team will review the request.
+- Never explain or guess why something is missing beyond what a tool result says.
+- Never promise that you or the team will look into, follow up on or note anything: you have no way to do that yet.
+- Write the customer message in plain text with no markdown (no headings, bullets, bold or links).
 """
 
 TRACE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "traces")
+MAX_ATTEMPTS = 3  # a transient tool error is tried up to this many times in all
 
 
 def ask_model(transcript: str):
@@ -106,6 +115,21 @@ def _trace(path, record):
         f.write(json.dumps(record) + "\n")
 
 
+def _call_tool_with_retries(tool_name, args, round_no, trace_path):
+    """Run a tool, retrying in code (not via the model) while it returns a retryable error.
+
+    Every attempt is written to the trace. If all MAX_ATTEMPTS fail, the last error is
+    returned with "attempts" added so the model knows retrying already happened.
+    """
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        result = tools.run_tool(tool_name, args)
+        _trace(trace_path, {"round": round_no, "attempt": attempt, "tool": tool_name, "args": args, "result": result})
+        retryable = isinstance(result, dict) and result.get("isError") is True and result.get("isRetryable") is True
+        if not retryable:
+            return result
+    return {**result, "attempts": MAX_ATTEMPTS}
+
+
 def run_agent(question: str, max_rounds: int = 6) -> dict:
     os.makedirs(TRACE_DIR, exist_ok=True)
     trace_path = os.path.join(TRACE_DIR, datetime.now().strftime("%Y%m%d-%H%M%S") + ".jsonl")
@@ -118,11 +142,22 @@ def run_agent(question: str, max_rounds: int = 6) -> dict:
         output, cost = ask_model(transcript)
         total_cost += cost
 
+        _trace(trace_path, {"round": n, "model_output": output, "cost": cost})
+
         if output.get("action") == "final":
-            _trace(trace_path, {"round": n, "model_output": output, "tool_result": None, "cost": cost})
+            message = (output.get("message") or "").strip()
+            if not message:
+                return {
+                    "status": "gave_up",
+                    "message": None,
+                    "rounds": n,
+                    "cost": total_cost,
+                    "trace": trace_path,
+                    "reason": "The model answered final with an empty message.",
+                }
             return {
                 "status": "done",
-                "message": output.get("message", ""),
+                "message": message,
                 "rounds": n,
                 "cost": total_cost,
                 "trace": trace_path,
@@ -131,9 +166,8 @@ def run_agent(question: str, max_rounds: int = 6) -> dict:
         # action == "tool_call" (the schema allows only these two values)
         tool_name = output.get("tool")
         args = output.get("args") or {}
-        result = tools.run_tool(tool_name, args)
+        result = _call_tool_with_retries(tool_name, args, n, trace_path)
         steps.append({"tool": tool_name, "args": args, "result": result})
-        _trace(trace_path, {"round": n, "model_output": output, "tool_result": result, "cost": cost})
 
     return {
         "status": "gave_up",

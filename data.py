@@ -39,6 +39,40 @@ ORDERS = {
         ],
         "total": 133.50,  # 1 * 119.00 + 1 * 14.50
     },
+    # 1004-1006 exist to exercise the simulated failures in tools.py (see FAULTS there).
+    "1004": {
+        "customer_name": "Jonah Achterberg",
+        "customer_email": "jonah.achterberg@example.com",
+        "status": "shipped",
+        "placed_on": "2026-12-02",
+        "delivered_on": None,
+        "items": [
+            {"sku": "CAP-005", "name": "Waxed Cotton Cap", "qty": 1, "unit_price": 18.00},
+        ],
+        "total": 18.00,  # 1 * 18.00
+    },
+    "1005": {
+        "customer_name": "Saskia Menon",
+        "customer_email": "saskia.menon@example.com",
+        "status": "shipped",
+        "placed_on": "2026-12-03",
+        "delivered_on": None,
+        "items": [
+            {"sku": "SOCK-006", "name": "Merino Hiking Socks", "qty": 1, "unit_price": 12.00},
+        ],
+        "total": 12.00,  # 1 * 12.00
+    },
+    "1006": {
+        "customer_name": "Rafael Dunmore",
+        "customer_email": "rafael.dunmore@example.com",
+        "status": "shipped",
+        "placed_on": "2026-12-04",
+        "delivered_on": None,
+        "items": [
+            {"sku": "BAG-004", "name": "Waxed Canvas Weekender", "qty": 1, "unit_price": 119.00},
+        ],
+        "total": 119.00,  # 1 * 119.00
+    },
 }
 
 STOCK = {
@@ -63,5 +97,23 @@ TRACKING = {
         "tracking_number": "NL-48213",
         "last_scan": "2026-12-03 Depot, Leeds",
         "estimated_delivery": "2026-12-09",
+    },
+    "1004": {
+        "carrier": "Northline",
+        "tracking_number": "NL-52004",
+        "last_scan": "2026-12-04 Sorting hub, Manchester",
+        "estimated_delivery": "2026-12-08",
+    },
+    "1005": {
+        "carrier": "Northline",
+        "tracking_number": "NL-52005",
+        "last_scan": "2026-12-05 Depot, York",
+        "estimated_delivery": "2026-12-09",
+    },
+    "1006": {
+        "carrier": "Northline",
+        "tracking_number": "NL-52006",
+        "last_scan": "2026-12-06 Depot, Leeds",
+        "estimated_delivery": "2026-12-10",
     },
 }

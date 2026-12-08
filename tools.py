@@ -1,50 +1,128 @@
 """Read-only tools the store support agent can call.
 
-Every tool returns a dict. On failure the dict has "error" and "message" keys
-instead of raising, so the agent can read the problem and respond to it.
+Every tool returns a dict and never raises.
+
+- Success: {"isError": False, "found": True, ...data}
+- Valid id, but nothing there: {"isError": False, "found": False, "message": ...}
+  (an order that doesn't exist, or an order with no tracking, is an answer, not an error)
+- Error: {"isError": True, "errorCategory": ..., "isRetryable": ..., "message": ...}
+  errorCategory is transient, validation, permission or business; only transient is retryable.
+  The message is short and safe to show a customer.
 """
+
+import re
 
 from data import ORDERS, STOCK, TRACKING
 
 FREE_SHIPPING_THRESHOLD = 75.00
 FLAT_SHIPPING = 6.50
 
+ERROR_CATEGORIES = ("transient", "validation", "permission", "business")
 
-def _order_not_found(order_id):
-    return {"error": "order_not_found", "message": f"No order with id {order_id}."}
+# Simulated backend failures for order_lookup and order_status (keyed by order id).
+#   fail_first: number of calls that fail before the call works; None = always fails.
+FAULTS = {
+    "1004": {"category": "transient", "fail_first": 2},
+    "1005": {"category": "transient", "fail_first": None},
+    "1006": {"category": "permission", "fail_first": None},
+}
+_fault_calls = {}  # (tool name, order id) -> calls seen so far
+
+
+def reset_faults():
+    """Forget how many times each faulty order has been called."""
+    _fault_calls.clear()
+
+
+def _error(category, message):
+    assert category in ERROR_CATEGORIES, category
+    return {
+        "isError": True,
+        "errorCategory": category,
+        "isRetryable": category == "transient",
+        "message": message,
+    }
+
+
+def _not_found(message):
+    return {"isError": False, "found": False, "message": message}
+
+
+def _found(data):
+    return {"isError": False, "found": True, **data}
+
+
+def _check_order_id(order_id):
+    """Returns a validation error, or None if the id is exactly 4 digits."""
+    if not isinstance(order_id, str) or not re.fullmatch(r"[0-9]{4}", order_id):
+        return _error("validation", "Order numbers are exactly 4 digits, for example 1001. Please check the number.")
+    return None
+
+
+def _simulated_fault(tool_name, order_id):
+    """Returns an error if this call should fail (see FAULTS), else None."""
+    fault = FAULTS.get(order_id)
+    if fault is None:
+        return None
+    key = (tool_name, order_id)
+    _fault_calls[key] = _fault_calls.get(key, 0) + 1
+    if fault["fail_first"] is not None and _fault_calls[key] > fault["fail_first"]:
+        return None
+    if fault["category"] == "transient":
+        return _error("transient", "Our order system is not responding right now. Please try again in a moment.")
+    return _error("permission", "This order can't be accessed right now.")
 
 
 def get_order(order_id: str) -> dict:
+    problem = _check_order_id(order_id) or _simulated_fault("order_lookup", order_id)
+    if problem:
+        return problem
     order = ORDERS.get(order_id)
     if order is None:
-        return _order_not_found(order_id)
-    # Return a copy so callers cannot change the stored data.
+        return _not_found(f"There is no order with number {order_id}.")
+    # Copy so callers cannot change the stored data.
     result = dict(order)
     result["items"] = [dict(item) for item in order["items"]]
-    return result
+    return _found({"order_id": order_id, **result})
 
 
 def check_stock(sku: str) -> dict:
+    if not isinstance(sku, str) or not sku.strip():
+        return _error("validation", "A product code is needed, for example MUG-001.")
     if sku not in STOCK:
-        return {"error": "sku_not_found", "message": f"No product with sku {sku}."}
-    return {"sku": sku, "in_stock": STOCK[sku]}
+        return _not_found(f"There is no product with code {sku}.")
+    return _found({"sku": sku, "in_stock": STOCK[sku]})
 
 
 def shipping_cost(order_id: str) -> dict:
+    problem = _check_order_id(order_id)
+    if problem:
+        return problem
     order = ORDERS.get(order_id)
     if order is None:
-        return _order_not_found(order_id)
+        return _not_found(f"There is no order with number {order_id}.")
     shipping = 0.0 if order["total"] >= FREE_SHIPPING_THRESHOLD else FLAT_SHIPPING
-    return {"order_id": order_id, "shipping": shipping}
+    return _found({"order_id": order_id, "shipping": shipping})
 
 
 def track_shipment(order_id: str) -> dict:
+    problem = _check_order_id(order_id) or _simulated_fault("order_status", order_id)
+    if problem:
+        return problem
     if order_id not in ORDERS:
-        return _order_not_found(order_id)
+        return _not_found(f"There is no order with number {order_id}.")
     record = TRACKING.get(order_id)
     if record is None:
-        return {"error": "no_tracking", "message": f"No tracking information for order {order_id}."}
-    return {"order_id": order_id, **record}
+        order = ORDERS[order_id]
+        if order["delivered_on"]:
+            detail = f"The order was delivered on {order['delivered_on']}."
+        else:
+            detail = f"The order status is {order['status']}."
+        result = _not_found(f"Order {order_id} has no tracking record. {detail}")
+        result["order_status"] = order["status"]
+        result["delivered_on"] = order["delivered_on"]
+        return result
+    return _found({"order_id": order_id, **record})
 
 
 TOOLS = [
@@ -55,7 +133,7 @@ TOOLS = [
             "unit price), the order total, the order status (processing, shipped or delivered) and the dates it "
             "was placed and delivered. Needs an order_id, e.g. \"1001\". Use it for who bought what and how much. "
             "It does NOT have the carrier, tracking number, parcel scans or estimated delivery date: "
-            "use order_status for those."
+            "use order_status for those. If found is false, there is no order with that id."
         ),
         "args": {"order_id": "str"},
     },
@@ -83,7 +161,7 @@ TOOLS = [
             "Returns the delivery record of one order: carrier, tracking number, last parcel scan and estimated "
             "delivery date. Needs an order_id, e.g. \"1002\". Use it for where a parcel is, who is delivering it "
             "and when it will arrive. It does NOT have items, prices or customer details: use order_lookup for "
-            "those. Returns the error no_tracking when the order has no tracking yet."
+            "those. If found is false, the order has no tracking yet or does not exist; the message says which."
         ),
         "args": {"order_id": "str"},
     },
@@ -102,15 +180,14 @@ def run_tool(name, args):
     try:
         func = _FUNCTIONS.get(name)
         if func is None:
-            known = ", ".join(_FUNCTIONS)
-            return {"error": "unknown_tool", "message": f"No tool named {name!r}. Available tools: {known}."}
+            return _error("validation", "That action isn't available.")
         if args is None:
             args = {}
         if not isinstance(args, dict):
-            return {"error": "bad_args", "message": f"Args for {name} must be a dict, got {type(args).__name__}."}
+            return _error("validation", "The request details were not in the right form.")
         try:
             return func(**args)
-        except TypeError as exc:
-            return {"error": "bad_args", "message": f"Wrong arguments for {name}: {exc}."}
-    except Exception as exc:
-        return {"error": "tool_failed", "message": f"{name} failed: {exc}."}
+        except TypeError:
+            return _error("validation", "The request was missing a detail or had one it doesn't take.")
+    except Exception:
+        return _error("transient", "Something went wrong on our side. Please try again in a moment.")
