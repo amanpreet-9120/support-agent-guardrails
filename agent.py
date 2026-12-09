@@ -187,19 +187,32 @@ def _format_case_facts(facts):
     )
 
 
-def _build_transcript(question, steps, facts=None):
-    parts = [f"Customer question:\n{question}"]
-    for i, step in enumerate(steps, start=1):
-        parts.append(
-            f"Tool call {i}: {step['tool']}({json.dumps(step['args'])})\n"
-            f"Tool result {i}: {json.dumps(step['result'])}"
-        )
+def _format_steps(steps):
+    return [
+        f"Tool call {i}: {step['tool']}({json.dumps(step['args'])})\n"
+        f"Tool result {i}: {json.dumps(step['result'])}"
+        for i, step in enumerate(steps, start=1)
+    ]
+
+
+def _build_transcript(question, steps, facts=None, earlier_turns=()):
+    """earlier_turns: [(customer message, that turn's steps, agent reply or None)], shown before the new
+    question. With none, the transcript is exactly the single-question one."""
+    parts = []
+    for n, (customer, turn_steps, reply) in enumerate(earlier_turns, start=1):
+        parts.append(f"Earlier turn {n}, customer message:\n{customer}")
+        parts.extend(_format_steps(turn_steps))
+        parts.append(f"Earlier turn {n}, your reply:\n{reply if reply else '(no reply was sent)'}")
+    parts.append(f"Customer question:\n{question}")
+    parts.extend(_format_steps(steps))
     parts.append("Decide your next action.")
     parts.append(_format_case_facts(facts or build_case_facts([], steps)))
     return "\n\n".join(parts)
 
 
 def _trace(path, record):
+    if path is None:  # tracing switched off (Conversation(trace=False), used by no-model tests)
+        return
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
 
@@ -242,7 +255,7 @@ def normalise(value):
     return value
 
 
-def _call_tool_with_retries(tool_name, args, round_no, trace_path, context=None):
+def _call_tool_with_retries(tool_name, args, round_no, trace_path, context=None, turn=1):
     """Run a tool, retrying in code (not via the model) while it returns a retryable error.
 
     Each result is allowlisted by tools.run_tool_counted, then normalised before anything else sees it.
@@ -253,7 +266,7 @@ def _call_tool_with_retries(tool_name, args, round_no, trace_path, context=None)
     for attempt in range(1, MAX_ATTEMPTS + 1):
         raw, dropped = tools.run_tool_counted(tool_name, args, context=context)  # already allowlisted
         result = normalise(raw)
-        _trace(trace_path, {"round": round_no, "attempt": attempt, "tool": tool_name, "args": args,
+        _trace(trace_path, {"turn": turn, "round": round_no, "attempt": attempt, "tool": tool_name, "args": args,
                             "result": result, "raw": raw, "dropped_fields": dropped})
         retryable = isinstance(result, dict) and result.get("isError") is True and result.get("isRetryable") is True
         if not retryable:
@@ -315,66 +328,103 @@ class VerificationState:
         return self.after(tool_name, args, normalise(tools.run_tool(tool_name, args, context=self.context(steps))))
 
 
-def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
-    """Run the agent. preverified: order ids treated as already verified (for tests)."""
-    os.makedirs(TRACE_DIR, exist_ok=True)
-    trace_path = os.path.join(TRACE_DIR, datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".jsonl")
+class Conversation:
+    """One customer conversation over several messages.
 
-    steps = []  # every earlier tool call + result
-    total_cost = 0.0
-    state = VerificationState(preverified)
+    Keeps, across turns: the VerificationState, every tool step so far (each tagged with its turn), the turns
+    (customer message and agent reply), one trace file and the total cost. Each say() is one customer message,
+    run with the same loop run_agent always used; the transcript shows the earlier turns first, and the Case facts
+    block is built from all steps so far.
+    """
 
-    for n in range(1, max_rounds + 1):
-        facts = build_case_facts(state.verified, steps)
-        _trace(trace_path, {"round": n, "case_facts": facts})
-        transcript = _build_transcript(question, steps, facts)
-        output, cost = ask_model(transcript)
-        total_cost += cost
+    def __init__(self, preverified=None, trace=True):
+        self.state = VerificationState(preverified)
+        self.steps = []   # {"tool", "args", "result", "turn"} for every tool call in every turn
+        self.turns = []   # {"customer": message, "reply": agent reply or None}
+        self.cost = 0.0
+        self.trace_path = None
+        if trace:
+            os.makedirs(TRACE_DIR, exist_ok=True)
+            self.trace_path = os.path.join(TRACE_DIR, datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".jsonl")
 
-        _trace(trace_path, {"round": n, "model_output": output, "cost": cost})
+    @property
+    def turn(self):
+        """Number of the current (latest) turn, from 1."""
+        return len(self.turns)
 
-        if output.get("action") == "final":
-            message = (output.get("message") or "").strip()
-            if not message:
-                return {
-                    "status": "gave_up",
-                    "message": None,
-                    "rounds": n,
-                    "cost": total_cost,
-                    "trace": trace_path,
-                    "reason": "The model answered final with an empty message.",
-                }
-            return {
-                "status": "done",
-                "message": message,
-                "rounds": n,
-                "cost": total_cost,
-                "trace": trace_path,
-            }
+    def begin_turn(self, message):
+        self.turns.append({"customer": message, "reply": None})
 
-        # action == "tool_call" (the schema allows only these two values)
-        tool_name = output.get("tool")
-        args = output.get("args") or {}
-        blocked = state.before(tool_name, args)
+    def end_turn(self, reply):
+        self.turns[-1]["reply"] = reply
+
+    def transcript(self, message):
+        """The transcript for the current turn: earlier turns, then `message` and this turn's steps."""
+        earlier = [(t["customer"], [s for s in self.steps if s["turn"] == n], t["reply"])
+                   for n, t in enumerate(self.turns[:-1], start=1)]
+        current = [s for s in self.steps if s["turn"] == self.turn]
+        facts = build_case_facts(self.state.verified, self.steps)
+        return _build_transcript(message, current, facts, earlier)
+
+    def tool(self, tool_name, args, round_no=1):
+        """Gate, tool (with retries) and verification bookkeeping for one tool call; records the step."""
+        blocked = self.state.before(tool_name, args)
         if blocked:
             # The gate runs before the tool; the tool is not called.
             result = blocked
-            _trace(trace_path, {"round": n, "gate": "blocked", "tool": tool_name, "args": args, "result": result})
+            _trace(self.trace_path, {"turn": self.turn, "round": round_no, "gate": "blocked", "tool": tool_name,
+                                     "args": args, "result": result})
         else:
-            raw = _call_tool_with_retries(tool_name, args, n, trace_path, context=state.context(steps))
-            result = state.after(tool_name, args, raw)
+            raw = _call_tool_with_retries(tool_name, args, round_no, self.trace_path,
+                                          context=self.state.context(self.steps), turn=self.turn)
+            result = self.state.after(tool_name, args, raw)
             if result is not raw:
-                _trace(trace_path, {"round": n, "gate": "locked", "tool": tool_name, "args": args, "result": result})
-        steps.append({"tool": tool_name, "args": args, "result": result})
+                _trace(self.trace_path, {"turn": self.turn, "round": round_no, "gate": "locked", "tool": tool_name,
+                                         "args": args, "result": result})
+        self.steps.append({"tool": tool_name, "args": args, "result": result, "turn": self.turn})
+        return result
 
-    return {
-        "status": "gave_up",
-        "message": None,
-        "rounds": max_rounds,
-        "cost": total_cost,
-        "trace": trace_path,
-        "reason": f"No final answer after {max_rounds} rounds.",
-    }
+    def say(self, message: str, max_rounds: int = 6) -> dict:
+        """Run the agent on one customer message. Returns the same dict as run_agent, plus "turn"."""
+        self.begin_turn(message)
+        turn_cost = 0.0
+
+        def finish(status, reply, rounds, reason=None):
+            self.end_turn(reply)
+            out = {"status": status, "message": reply, "rounds": rounds, "cost": turn_cost,
+                   "trace": self.trace_path}
+            if reason is not None:
+                out["reason"] = reason
+            out["turn"] = self.turn
+            return out
+
+        for n in range(1, max_rounds + 1):
+            facts = build_case_facts(self.state.verified, self.steps)
+            _trace(self.trace_path, {"turn": self.turn, "round": n, "case_facts": facts})
+            output, cost = ask_model(self.transcript(message))
+            turn_cost += cost
+            self.cost += cost
+
+            _trace(self.trace_path, {"turn": self.turn, "round": n, "model_output": output, "cost": cost})
+
+            if output.get("action") == "final":
+                reply = (output.get("message") or "").strip()
+                if not reply:
+                    return finish("gave_up", None, n, "The model answered final with an empty message.")
+                return finish("done", reply, n)
+
+            # action == "tool_call" (the schema allows only these two values)
+            self.tool(output.get("tool"), output.get("args") or {}, n)
+
+        return finish("gave_up", None, max_rounds, f"No final answer after {max_rounds} rounds.")
+
+
+def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
+    """Run the agent on one question (a one-turn Conversation). preverified: order ids treated as
+    already verified (for tests). Returns status, message, rounds, cost, trace (and reason if it gave up)."""
+    result = Conversation(preverified).say(question, max_rounds)
+    del result["turn"]
+    return result
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TRACE_DIR = os.path.join(HERE, "traces")
 RUNS_DIR = os.path.join(HERE, "runs")
 
-DEFAULT_FILES = ["gate_test", "refund_test", "errors_test", "escalation_test", "trim_test"]
+DEFAULT_FILES = ["gate_test", "refund_test", "errors_test", "escalation_test", "trim_test", "multi_turn_test"]
 
 # Per file: which result lines belong to model scenarios, and how many agent runs (traces) a scenario has
 # when it isn't 1. Labels are read from the output in order. Lines for no-model parts (A., D.) don't match.
@@ -37,6 +37,8 @@ SPECS = {
     "escalation_test": {"pattern": r"\d+", "traces": {"6": 2}},
     # trim_test prints one "[PASS] B." line per check; the scenario passes only if all of them do.
     "trim_test": {"pattern": r"B", "traces": {}},
+    # multi_turn_test is one conversation (one trace) with seven checks: M1 gets the trace, M2-M7 none.
+    "multi_turn_test": {"pattern": r"M\d", "traces": {f"M{i}": 0 for i in range(2, 8)}},
 }
 MODES = {"new": {}, "old": {"AGENT_LOAD_CLAUDE_MD": "1"}}
 
