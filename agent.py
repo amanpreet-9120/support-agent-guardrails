@@ -318,7 +318,7 @@ class VerificationState:
 def run_agent(question: str, max_rounds: int = 6, preverified=None) -> dict:
     """Run the agent. preverified: order ids treated as already verified (for tests)."""
     os.makedirs(TRACE_DIR, exist_ok=True)
-    trace_path = os.path.join(TRACE_DIR, datetime.now().strftime("%Y%m%d-%H%M%S") + ".jsonl")
+    trace_path = os.path.join(TRACE_DIR, datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".jsonl")
 
     steps = []  # every earlier tool call + result
     total_cost = 0.0
