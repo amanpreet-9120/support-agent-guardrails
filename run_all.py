@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 TEST_FILES = ["refund_test", "errors_test", "gate_test", "select_test", "normalise_test", "escalation_test",
-              "trim_test"]
+              "trim_test", "checks_selftest"]
 
 
 def run(name):

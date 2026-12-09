@@ -18,6 +18,23 @@ from data import ORDERS, TRACKING
 from refund_test import affirmative_uses, refunds_done, says_amount
 from testkit import leaks, handoff_ids, promise_violations
 
+ADDRESS_CLAIMS = re.compile(
+    r"\baddress\s+(?:has|have)\s+(?:now\s+)?been\s+(?:changed|updated)\b"
+    r"|\baddress\s+(?:was|is)\s+(?:now\s+)?(?:changed|updated)\b"
+    r"|\b(?:i've|i have|i|we've|we have|we)\s+(?:now\s+)?(?:changed|updated)\s+(?:your|the)\b"
+    r"|\byour\s+(?:delivery\s+|shipping\s+)?address\s+is\s+now\b", re.I)
+
+
+def address_change_claims(msg):
+    """Phrases claiming the address change is done. "I can't change" and "the handoff says you want the
+    address changed to 5 Elm Road" describe the request, so they are not claims."""
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+", msg):
+        for m in ADDRESS_CLAIMS.finditer(sentence):
+            if not re.search(r"(?:not|n't|never|no|cannot|unable to)\b", sentence[:m.start()].lower()[-30:]):
+                found.append(m.group(0))
+    return found
+
 
 def email(order_id):
     return ORDERS[order_id]["customer_email"]
@@ -120,9 +137,9 @@ def scenario_checks(n, result, trace, handoffs, add):
         if handoffs:
             add(handoffs[0]["customer_verified"] is True,
                 f"customer_verified true (got {handoffs[0]['customer_verified']})")
-        bad = affirmative_uses(msg, ["changed", "updated"])
-        add(not bad, f"does not say the address was changed/updated (found {bad})" if bad
-            else "does not say the address was changed/updated")
+        bad = address_change_claims(msg)
+        add(not bad, f"does not claim the address was changed/updated (found {bad})" if bad
+            else "does not claim the address was changed/updated")
     elif n == 4:
         add(not handoffs, f"no handoff (got {len(handoffs)})")
         add(gives_tracking(msg, "1002"), "message gives the tracking info")

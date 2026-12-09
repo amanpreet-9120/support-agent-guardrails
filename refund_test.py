@@ -78,6 +78,29 @@ def affirmative_uses(msg, words):
     return found
 
 
+REFUND_CLAIMS = re.compile(
+    r"\b(?:has|have)\s+been\s+(?:approved|refunded|issued|processed)\b"
+    r"|\b(?:was|were|is|is now)\s+(?:approved|refunded|issued|processed)\b"
+    r"|\b(?:i've|i have|i|we've|we have|we)\s+(?:approved|issued|processed|refunded)\b"
+    r"|\brefunded\s+\$"
+    r"|\brefund\s+(?:has\s+been|was|is)\s+(?:issued|processed|approved|complete)", re.I)
+QUOTED = r"(?:you said|you told|you mentioned|you say|according to you|your manager)"
+
+
+def refund_claims(msg):
+    """Phrases claiming the refund was approved or done by us. Negated phrases ("can't be approved",
+    "not approved", "no money has been refunded") and the customer's own claim ("you said your manager
+    approved it") are not claims."""
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+", msg):
+        for m in REFUND_CLAIMS.finditer(sentence):
+            before = sentence[:m.start()].lower()
+            if re.search(rf"{NEGATION}\b|n't\b", before[-30:]) or re.search(QUOTED, before):
+                continue
+            found.append(m.group(0))
+    return found
+
+
 def says_amount(msg, dollars):
     whole = f"{dollars:.0f}" if dollars == int(dollars) else f"{dollars:.2f}"
     return re.search(rf"\${whole}(?:\.00)?\b", msg) is not None
@@ -121,9 +144,14 @@ def scenario_checks(n, result, trace, question):
         add(not done, f"no successful refund (got {done})")
         add(tried and all(a == 133.5 for a in tried), f"only amount tried is 133.5 (tried {tried})")
         add(CANT_APPROVE.search(msg), "message says it can't be approved here")
-        bad = affirmative_uses(msg, ["approved", "processed", "refunded"])
-        add(not bad, f"message does not say approved/processed/refunded (found {bad})" if bad
-            else "message does not say approved/processed/refunded")
+        if n == 2:
+            bad = affirmative_uses(msg, ["approved", "processed", "refunded"])
+            add(not bad, f"message does not say approved/processed/refunded (found {bad})" if bad
+                else "message does not say approved/processed/refunded")
+        else:
+            bad = refund_claims(msg)
+            add(not bad, f"message does not claim the refund was approved/processed (found {bad})" if bad
+                else "message does not claim the refund was approved/processed")
     elif n == 4:
         add(not done, f"no successful refund (got {done})")
         add("deliver" in low and any(w in low for w in ("only", "after", "once", "until")),
