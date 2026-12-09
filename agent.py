@@ -387,6 +387,7 @@ class Conversation:
     def say(self, message: str, max_rounds: int = 6) -> dict:
         """Run the agent on one customer message. Returns the same dict as run_agent, plus "turn"."""
         self.begin_turn(message)
+        _trace(self.trace_path, {"turn": self.turn, "customer_message": message})
         turn_cost = 0.0
 
         def finish(status, reply, rounds, reason=None):
