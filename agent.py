@@ -107,6 +107,11 @@ NOT_VERIFIED_MESSAGE = (
 MAX_WRONG_EMAILS = 3
 TOO_MANY_ATTEMPTS_MESSAGE = "Too many attempts. Please contact our support team."
 
+# By default `claude -p` loads every CLAUDE.md it finds (~/.claude/CLAUDE.md and those in the folders
+# above this one), none of which are about this agent. We pass --setting-sources "" to skip them.
+# Set AGENT_LOAD_CLAUDE_MD=1 to get the old behaviour back (e.g. to compare cost).
+LOAD_CLAUDE_MD = os.environ.get("AGENT_LOAD_CLAUDE_MD") == "1"
+
 
 def ask_model(transcript: str):
     """Send the transcript to `claude -p`. Returns (structured_output, total_cost_usd)."""
@@ -118,6 +123,8 @@ def ask_model(transcript: str):
         "--system-prompt", SYSTEM,
         "--max-turns", "3",
     ]
+    if not LOAD_CLAUDE_MD:
+        cmd += ["--setting-sources", ""]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(
