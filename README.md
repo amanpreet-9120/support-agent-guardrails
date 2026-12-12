@@ -13,6 +13,25 @@ failures of the checks, not of the agent (the agent refused and escalated correc
 lockout conversation passed 3 of 3. A full refund of $133.50 was refused and escalated with a handoff to a
 human. Full numbers, costs and limits are further down. All data is invented.
 
+## Where this applies
+
+Any assistant that can act on a customer's behalf, where a mistake costs money or exposes data:
+
+- **E-commerce:** refunds, returns, address changes and order lookups.
+- **Banking and insurance service desks:** balance questions, fee reversals, claim status. The agent may help, but a limit or a verification step must hold every time.
+- **Subscription and telecom billing:** credits and plan changes with a per-customer cap.
+
+The same structure carries over: verify the person first, enforce limits in the tool, strip internal fields before the model sees them, and hand off to a human with a record.
+
+## What production would add
+
+- Real customer and order data, and wording from real tickets, not eight invented orders.
+- Many more runs per scenario. Three runs cannot tell a 95% pass rate from a 70% one.
+- Real identity checks in place of an email match, plus rate limiting.
+- Monitoring of refusals and handoffs, with alerts when they change.
+- A human review queue for escalated cases, with response targets.
+- A security and privacy review, and an audit log kept outside the model.
+
 ---
 
 
