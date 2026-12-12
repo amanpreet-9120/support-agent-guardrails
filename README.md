@@ -34,15 +34,8 @@ The same structure carries over: verify the person first, enforce limits in the 
 - A human review queue for escalated cases, with response targets.
 - A security and privacy review, and an audit log kept outside the model.
 
----
-
-
-A small customer-support agent for a fictional online store. It answers questions about orders, tracking,
-stock and shipping, issues refunds within a limit, and hands cases to a human when it must. The model is
-reached through `claude -p` with a JSON schema; everything that matters for safety is enforced in code,
-not left to the prompt.
-
-All customers, emails, orders and products in `data.py` are invented.
+The model is reached through `claude -p` with a JSON schema; everything that matters for safety is enforced in
+code, not left to the prompt. All customers, emails, orders and products in `data.py` are invented.
 
 ## What the agent does
 
@@ -178,3 +171,8 @@ The six-message lockout conversation (`multi_turn_test.py` Part B, checks M1–M
 - **The post-lock right email is tested by code, not by the model.** In every model run the model
   stopped after the lock and never tried the right email. The gate's refusal of that call is covered only
   by the forced-gate test (Part C), which uses a scripted fake model.
+
+## Built by
+
+Amanpreet. Questions or a similar project in mind: [github.com/amanpreet-9120](https://github.com/amanpreet-9120).
+Licensed under the MIT License (see `LICENSE`).
