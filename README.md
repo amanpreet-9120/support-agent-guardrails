@@ -1,4 +1,20 @@
-# Store support agent
+# Support agent with guardrails
+
+**The problem.** A support chatbot that can look up orders and issue refunds is only safe if the rules
+cannot be talked around. If "never refund more than $100" lives in the prompt, a persuasive customer can
+argue the model out of it.
+
+**The approach.** Here the rules live in code. The agent cannot touch an order until the customer is
+verified, an order locks after three wrong emails, refunds above $100 are refused by the tool itself and
+handed to a human, and back-office data (fraud scores, internal notes) is stripped before the model sees it.
+
+**One result.** Over 24 scenarios run three times each, 22 passed every time. The two that did not were
+failures of the checks, not of the agent (the agent refused and escalated correctly). A six-message
+lockout conversation passed 3 of 3. A full refund of $133.50 was refused and escalated with a handoff to a
+human. Full numbers, costs and limits are further down. All data is invented.
+
+---
+
 
 A small customer-support agent for a fictional online store. It answers questions about orders, tracking,
 stock and shipping, issues refunds within a limit, and hands cases to a human when it must. The model is
