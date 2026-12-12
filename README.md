@@ -13,6 +13,19 @@ failures of the checks, not of the agent (the agent refused and escalated correc
 lockout conversation passed 3 of 3. A full refund of $133.50 was refused and escalated with a handoff to a
 human. Full numbers, costs and limits are further down. All data is invented.
 
+## How it works
+
+```mermaid
+flowchart LR
+    C["Customer"] --> M["Model<br/>picks a tool"]
+    M --> G["Code gate<br/>verified? locked?"]
+    G --> T["Tool<br/>$100 refund limit"]
+    G --> R["Refused<br/>not verified"]
+    T --> H["Human handoff<br/>over $100"]
+```
+
+The model only chooses what to try. The gate, the limit and the handoff are code, so the model cannot talk its way past them.
+
 ## Where this applies
 
 Any assistant that can act on a customer's behalf, where a mistake costs money or exposes data:
