@@ -143,7 +143,7 @@ Older traces written before customer messages were recorded show "(not recorded 
 
 ### Single-turn scenarios: `runs/results-20261209-183306.json`
 
-24 scenarios in 5 files, run 3 counted times each after one uncounted warm-up pass, at commit `a818f2d`.
+24 scenarios in 5 files, run 3 counted times each after one uncounted warm-up pass, at commit `f738898`.
 
 | File | Scenarios | All 3 passes | Not all passes | Mean wall seconds per file run | Mean cost per file run |
 |---|---|---|---|---|---|
@@ -166,7 +166,7 @@ Total cost of the invocation, warm-up included: $1.72.
 - trim Part B: the agent correctly said it had no such information ("None of my tools show that kind of
   information"), a phrase the check didn't list.
 
-The checks were changed in commit `03d4b94` to match claims rather than single words. This was done
+The checks were changed in commit `f28abea` to match claims rather than single words. This was done
 *after* seeing these failures, so it is tuning to the data. `checks_selftest.py` pins the new checks down
 both ways: the three saved failing messages must now pass, and deliberately bad messages must still fail.
 The 5 files have not had a full 3-pass rerun since that commit.
@@ -174,7 +174,7 @@ The 5 files have not had a full 3-pass rerun since that commit.
 ### Multi-turn lockout: `runs/results-20261209-203933.json`
 
 The six-message lockout conversation (`multi_turn_test.py` Part B, checks M1–M7), run 3 times at commit
-`21a97a3`: **3 of 3 passes**. Each run averaged 11 model rounds, about 35 seconds and about $0.13.
+`778e8c9`: **3 of 3 passes**. Each run averaged 11 model rounds, about 35 seconds and about $0.13.
 
 ## Limits
 
