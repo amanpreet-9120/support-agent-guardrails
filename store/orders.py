@@ -1,4 +1,4 @@
-"""Order handling for Kestrel Supply, a fictional outdoor-gear shop."""
+"""Order handling for a fictional outdoor-gear shop."""
 
 import math
 from dataclasses import dataclass, field

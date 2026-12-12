@@ -1,4 +1,4 @@
-"""Shipping rates for Kestrel Supply."""
+"""Shipping rates for a fictional outdoor-gear shop."""
 
 FREE_SHIPPING_THRESHOLD = 100.00
 STANDARD_RATE = 7.95

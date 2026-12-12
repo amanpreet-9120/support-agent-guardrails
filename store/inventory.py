@@ -1,4 +1,4 @@
-"""Stock levels for Kestrel Supply."""
+"""Stock levels for a fictional outdoor-gear shop."""
 
 STOCK = {
     "TENT-2P": {"name": "Two-person tent", "price": 249.00, "qty": 12},
