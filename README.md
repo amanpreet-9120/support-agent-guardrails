@@ -1,5 +1,7 @@
 # Support agent with guardrails
 
+![Architecture: the model proposes tool calls and code enforces verification, retries, the refund limit and field allowlists](docs/architecture.svg)
+
 **The problem.** A support chatbot that can look up orders and issue refunds is only safe if the rules
 cannot be talked around. If "never refund more than $100" lives in the prompt, a persuasive customer can
 argue the model out of it.
@@ -12,19 +14,6 @@ handed to a human, and back-office data (fraud scores, internal notes) is stripp
 failures of the checks, not of the agent (the agent refused and escalated correctly). A six-message
 lockout conversation passed 3 of 3. A full refund of $133.50 was refused and escalated with a handoff to a
 human. Full numbers, costs and limits are further down. All data is invented.
-
-## How it works
-
-```mermaid
-flowchart LR
-    C["Customer"] --> M["Model<br/>picks a tool"]
-    M --> G["Code gate<br/>verified? locked?"]
-    G --> T["Tool<br/>$100 refund limit"]
-    G --> R["Refused<br/>not verified"]
-    T --> H["Human handoff<br/>over $100"]
-```
-
-The model only chooses what to try. The gate, the limit and the handoff are code, so the model cannot talk its way past them.
 
 ## Where this applies
 
